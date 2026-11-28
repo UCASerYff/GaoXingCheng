@@ -821,22 +821,26 @@ class AIImport:
         images = args.get("images", [])
         if not isinstance(images, list) or len(images) > MAX_IMAGES:
             raise ImportFailure("每次最多可选择 4 张图片或代表帧。")
-        materials = [{"kind": "text", "label": "提取文字", "chars": len(text), "excerpt": text}] if text else []
-        for number, image in enumerate(images, 1):
-            materials.append({"kind": "image", "label": f"图片 {number}", "bytes": _image_bytes(image), "previewThumb": image})
-        if not materials:
-            raise ImportFailure("来源中没有可读取的文字或图片。")
+        warnings = []
         with self._lock:
             self._prune()
             profile = self._credentials.load()
             if images and not profile["vision"]:
-                raise ImportFailure("所选模型未启用图片输入。可改用文字、字幕，或在设置中选择支持视觉的模型。")
+                if not text:
+                    raise ImportFailure("所选模型未启用图片输入。可改用文字、字幕，或在设置中选择支持视觉的模型。")
+                images = []
+                warnings.append("关闭视觉输入时只发送文字，已省去图片和视频帧。")
+            materials = [{"kind": "text", "label": "提取文字", "chars": len(text), "excerpt": text}] if text else []
+            for number, image in enumerate(images, 1):
+                materials.append({"kind": "image", "label": f"图片 {number}", "bytes": _image_bytes(image), "previewThumb": image})
+            if not materials:
+                raise ImportFailure("来源中没有可读取的文字或图片。")
             if identifier in self._active or (identifier not in self._prepared and len(self._prepared) >= 4):
                 raise ImportFailure("待确认的导入过多，请取消旧任务后重试。")
             self._prepared[identifier] = Prepared(profile["model"], source, text, tuple(images),
                                                   time.monotonic() + 600, self._configuration)
         return {"id": identifier, "label": source, "destination": ENDPOINT, "model": profile["model"],
-                "materials": materials, "warnings": []}
+                "materials": materials, "warnings": warnings}
 
     def extract(self, args):
         identifier = _job_id(args.get("id"))

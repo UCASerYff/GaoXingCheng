@@ -84,11 +84,16 @@ struct ItineraryAITest {
         }
         let captions = try await service.prepare(id: "text-only", kind: "video", source: "caption.mov",
                                                  text: "视频字幕", images: [screenshot])
-        try check((captions["materials"] as? [JSON])?.count == 1 && (captions["warnings"] as? [String])?.isEmpty == false,
+        let captionMaterials = captions["materials"] as? [JSON]
+        try check(captionMaterials?.count == 1 && captionMaterials?.first?["kind"] as? String == "text" &&
+                  captionMaterials?.first?["excerpt"] as? String == "视频字幕" &&
+                  captionMaterials?.first?["previewThumb"] == nil && (captions["warnings"] as? [String])?.isEmpty == false,
                   "文字模型仅准备字幕")
+        _ = try await service.extract(id: "text-only")
+        _ = try await service.prepare(id: "clear-job", kind: "text", source: nil, text: "清除前的草稿", images: [])
         _ = try await service.clear()
         try check(try first.read().key == nil, "清除之后钥匙串没有密钥")
-        try await reject(.expired) { _ = try await service.extract(id: "text-only") }
+        try await reject(.expired) { _ = try await service.extract(id: "clear-job") }
     }
 
     private static func verifyModel() throws {
@@ -179,6 +184,16 @@ private actor FixtureProvider {
     func respond(_ input: ItineraryAIInput, _ settings: AIConfiguration) async throws -> ItineraryAIResult {
         calls += 1
         if calls == 1 { throw AIError.apiUnavailable }
+        if !settings.vision {
+            let request = try OpenAIItineraries.request(input, settings: settings)
+            let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? JSON
+            let messages = body?["messages"] as? [JSON]
+            let parts = messages?.last?["content"] as? [JSON]
+            guard input.images.isEmpty, parts?.count == 1, parts?.first?["type"] as? String == "text",
+                  parts?.first?["text"] as? String == "视频字幕", parts?.first?["image_url"] == nil else {
+                throw ItineraryAITest.Failure("文字模型的实际请求把视频帧带入了模型")
+            }
+        }
         if input.text == "等待取消" {
             sleeping = true
             try await Task.sleep(nanoseconds: 10_000_000_000)

@@ -23,7 +23,7 @@
 
 ## 安装和资料
 
-Windows 10/11 x64 使用 `windows/dist/GaoXingCheng-Windows-1.01-build2-x64.msi`，需要 Microsoft Edge WebView2 Runtime。Mac 正式包名为 `GaoXingCheng-1.01.dmg`，当前源代码目标为 Apple Silicon 与 macOS 14 或以上。
+Windows 10/11 x64 需要 Microsoft Edge WebView2 Runtime。现用 V1.01+2 的安装包是 `GaoXingCheng-Windows-1.01-build2-x64.msi`，V1.02+3 候选包为 `GaoXingCheng-Windows-1.02-build3-x64.msi`。本轮 Mac 正式拟交付 `GaoXingCheng-1.02.dmg`，由原 Mac 签名，支持 Apple Silicon 与 macOS 14 或以上。
 
 行程、清单、足迹和迁移索引在独立的 `library.json` 中，附件按内容摘要保存。Windows 资料目录为 `%APPDATA%\GaoSeries\GaoXingCheng`。macOS 资料目录为 `~/Library/Application Support/GaoSeries/GaoXingCheng`。升级和卸载保留这些资料。
 

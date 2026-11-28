@@ -105,7 +105,7 @@ mdimport "$destination"
 for ((attempt = 0; attempt < 10; attempt++)); do
     indexed=$(mdfind "kMDItemCFBundleIdentifier == '$bundle_id'")
     if [[ "$indexed" == "$destination" ]]; then
-        printf '%s\n' "已安装 $destination，V$version，构建 $build。"
+        printf '%s\n' "已安装 ${destination}，V${version}，构建 ${build}。"
         if $launch; then open "$destination"; fi
         exit 0
     fi

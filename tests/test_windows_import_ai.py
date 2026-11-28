@@ -185,6 +185,15 @@ class WindowsImportAI(unittest.TestCase):
             service.extract(old)
         with self.assertRaisesRegex(ai.ImportFailure, "图片输入"):
             service.prepare({"kind": "image", "images": [IMAGE]})
+        mixed = service.prepare({"kind": "video", "source": "合成视频.webm",
+                                 "text": "取到的字幕", "images": [IMAGE]})
+        self.assertEqual(mixed["materials"], [
+            {"kind": "text", "label": "提取文字", "chars": 5, "excerpt": "取到的字幕"}
+        ])
+        self.assertTrue(any("文字" in warning for warning in mixed["warnings"]))
+        service.extract(mixed)
+        sent = json.loads(attempts[-1][1])["messages"][1]["content"]
+        self.assertEqual(sent, [{"type": "text", "text": "取到的字幕"}])
         with self.assertRaisesRegex(ai.ImportFailure, "OpenAI 服务"):
             service.configure({"endpoint": "https://proxy.example/v1/chat/completions", "model": "gpt-5.4-mini", "vision": True})
 

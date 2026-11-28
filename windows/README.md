@@ -1,8 +1,8 @@
 # 搞行程 Windows
 
-面向 Windows 10/11 x64，构建 V1.01+2。Windows 使用当前用户的 MSI 安装，需已安装 Microsoft Edge WebView2 Runtime。此版本的程序和 MSI 未做 Authenticode 签名。
+面向 Windows 10/11 x64。现用构建 V1.01+2，待验收的 V1.02+3 安装包名为 `GaoXingCheng-Windows-1.02-build3-x64.msi`。Windows 使用当前用户的 MSI 安装，需已安装 Microsoft Edge WebView2 Runtime。程序和 MSI 未做 Authenticode 签名。
 
-核对同名 SHA-256 后运行 MSI。首次常规安装默认使用 `%LOCALAPPDATA%\GaoXingCheng`。已有 D 盘搞系列布局的工作站使用以下命令安装到系列目录。
+核对同名 SHA-256 后运行已通过正式发布的 MSI。首次常规安装默认使用 `%LOCALAPPDATA%\GaoXingCheng`。以下命令以现用版为例，已有 D 盘搞系列布局的工作站可在正式升级时替换为同平台对应的新包。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\windows\dist\GaoXingCheng-Windows-1.01-build2-x64.msi

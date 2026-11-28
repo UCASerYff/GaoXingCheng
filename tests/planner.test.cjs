@@ -21,6 +21,8 @@ test("schedule compares actual instants, flags midnight, and leaves adjacent int
   const hotel = item("酒店", "20:00", "09:00", { kind: "stay", endDate: "2026-11-29" });
   const midday = item("签收", "08:00", "08:30", { date: "2026-11-29" });
   const schedule = planner.inspectTrip(trip([hotel, connection, adjacent, flight, midday]));
+  assert.match(planner.itemWarnings(trip([flight]), connection)[0], /飞机.*时间重叠/);
+  assert.deepEqual(planner.itemWarnings(trip([flight]), adjacent), []);
   assert.match(schedule.get(flight.id).map(hint => hint.text).join("\n"), /跨时区\n跨午夜或日期变更/);
   assert.equal(warnings(schedule, flight.id).length, 1);
   assert.equal(warnings(schedule, connection.id).length, 1);

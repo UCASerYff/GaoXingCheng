@@ -87,6 +87,11 @@
       '<span class="planner-hint ' + hint.kind + '">' + escapeHtml(hint.text) + "</span>").join("") + "</div>" : "";
   }
 
+  function itemWarnings(trip, item) {
+    const items = [...trip.items.filter(row => row.id !== item.id), item];
+    return inspectTrip({ ...trip, items }).get(item.id).filter(hint => hint.kind === "warning").map(hint => hint.text);
+  }
+
   function shiftedFields(item, offset) {
     const { start, end } = itemTimes(item);
     const startLocal = civilTime(start.timestamp + offset, item.zone);
@@ -616,7 +621,7 @@
     return true;
   }
 
-  const api = { action, todayPage, todaySchedule, updateToday, inspectTrip, itemHints, itemActions, shiftPlan,
+  const api = { action, todayPage, todaySchedule, updateToday, inspectTrip, itemHints, itemWarnings, itemActions, shiftPlan,
     checklistExtras, checklistRows, checklistGroupField, checklistSourceOptions, checklistCopy,
     tripExtras, planAndVisits, visitFields, syncVisitFields, makeShare, openShare, saveShare };
   if (typeof module === "object" && module.exports) module.exports = api;

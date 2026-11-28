@@ -24,7 +24,11 @@ struct GaoXingCheng {
         }
         let application = NSApplication.shared
         let delegate = ItineraryApplication()
+#if GAO_MAC_VERIFY
+        application.setActivationPolicy(.accessory)
+#else
         application.setActivationPolicy(.regular)
+#endif
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
     }
@@ -82,6 +86,12 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
         do {
             let options = try LaunchOptions(Array(CommandLine.arguments.dropFirst()))
             let store = Result { try LibraryStore(directory: options.directory) }
+#if GAO_MAC_VERIFY
+            guard options.isolated, options.legacyDirectory != nil else {
+                throw LibraryError("原生验证必须使用隔离资料与合成旧库。")
+            }
+            let fixtureStore = try store.get()
+#endif
             if case .failure(let error) = store, error is LibraryInUse {
                 DistributedNotificationCenter.default().postNotificationName(options.reopenNotification, object: nil,
                     userInfo: nil, deliverImmediately: true)
@@ -122,10 +132,19 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
             installMenus(icon: resources.appendingPathComponent("AppIcon.icns"))
             browser.loadFileURL(entry, allowingReadAccessTo: app)
             showWindow()
+#if GAO_MAC_VERIFY
+            if let source = options.legacyDirectory {
+                Task { await NativeSmoke.run(browser, store: fixtureStore, source: source) }
+            }
+#endif
         } catch {
+#if GAO_MAC_VERIFY
+            NativeSmoke.fail(error.localizedDescription)
+#else
             let alert = NSAlert(error: error)
             alert.runModal()
             NSApp.terminate(nil)
+#endif
         }
     }
 
@@ -320,6 +339,34 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
         panel.beginSheetModal(for: window) { result in
             completionHandler(result == .OK ? panel.urls : nil)
         }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
+        guard frame.isMainFrame, isEntry(frame.request.url), let window = webView.window,
+              window.attachedSheet == nil, !message.isEmpty, message.utf16.count <= 6000 else {
+            completionHandler(false)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "搞行程"
+        alert.informativeText = message
+        let confirm = alert.addButton(withTitle: "确认")
+        let cancel = alert.addButton(withTitle: "取消")
+        cancel.keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { reply in completionHandler(reply == .alertFirstButtonReturn) }
+#if GAO_MAC_VERIFY
+        if let action = NativeSmoke.takeSheetAction(message) {
+            DispatchQueue.main.async {
+                switch action {
+                case .accept: confirm.performClick(nil)
+                case .cancel: cancel.performClick(nil)
+                case .close: window.endSheet(alert.window, returnCode: .abort)
+                }
+            }
+        }
+#endif
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,

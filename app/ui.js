@@ -62,7 +62,7 @@
   window.gaoRoute = route;
   window.gaoFlushPending = async () => {
     while (activeWrite) await activeWrite;
-    if (dialog.open && dialogState?.dirty) throw new Error("当前编辑尚未保存。");
+    if ((dialog.open && dialogState?.dirty) || inbox.hasUnsavedResult()) throw new Error("当前编辑或 AI 草稿尚未保存。");
   };
 
   async function commit(edit) {

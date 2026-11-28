@@ -10,7 +10,7 @@ case "$#:$mode" in
 esac
 if [[ "$mode" != --verify-only ]]; then check_identity; fi
 if [[ "$mode" == --check-signing ]]; then
-    printf '%s\n' "Apple Development 签名身份可用，Team $team_id。"
+    printf '%s\n' "Apple Development 签名身份可用，Team ${team_id}。"
     exit 0
 fi
 
@@ -28,8 +28,8 @@ flags=(-swift-version 5 -O -parse-as-library -target arm64-apple-macos14.0 -sdk 
 model=("$project/mac/LibraryStore.swift" "$project/mac/RhythmFootprints.swift")
 ai_sources=("$project/mac/ItineraryAI.swift" "$project/mac/PublicSource.swift")
 ai_frameworks=(-framework Security -framework CryptoKit -framework CFNetwork)
-xcrun --sdk macosx swiftc "${flags[@]}" "${model[@]}" "$project/mac/GaoXingCheng.swift" \
-    "${ai_sources[@]}" "${ai_frameworks[@]}" \
+app_sources=("${model[@]}" "$project/mac/GaoXingCheng.swift" "${ai_sources[@]}")
+xcrun --sdk macosx swiftc "${flags[@]}" "${app_sources[@]}" "${ai_frameworks[@]}" \
     -framework AppKit -framework WebKit -lsqlite3 -o "$app/Contents/MacOS/$executable"
 
 ditto "$project/app" "$resources/app"
@@ -49,9 +49,16 @@ xcrun --sdk macosx swiftc "${flags[@]}" "$project/mac/LibraryStore.swift" "${ai_
     "$project/mac/ItineraryAITest.swift" "${ai_frameworks[@]}" -o "$work/ItineraryAITest"
 "$work/ItineraryAITest" "$work/AIFixture"
 if [[ "$mode" == --verify-only ]]; then
+    smoke="$work/Smoke.noindex/$app_name.app"
+    mkdir -p "$work/Smoke.noindex"
+    ditto "$app" "$smoke"
+    xcrun --sdk macosx swiftc "${flags[@]}" -D GAO_MAC_VERIFY "${app_sources[@]}" "$project/mac/NativeSmoke.swift" \
+        "${ai_frameworks[@]}" -framework AppKit -framework WebKit -lsqlite3 -o "$smoke/Contents/MacOS/$executable"
+    /usr/bin/codesign --force --sign - "$smoke"
+    "$smoke/Contents/MacOS/$executable" --data-dir "$work/NativeSmoke" --legacy-dir "$work/Fixture/legacy"
     /usr/bin/codesign --force --sign - "$app"
     /usr/bin/codesign --verify --strict "$app"
-    printf '%s\n' "macOS ARM64 程序、资料引擎、隔离足迹迁移及 AI 已核验，V$version，构建 $build。"
+    printf '%s\n' "macOS ARM64 程序、资料引擎、隔离足迹迁移及 AI 已核验，V${version}，构建 ${build}。"
     if [[ -n "${GAO_MAC_VALIDATION_ARTIFACT_DIR:-}" ]]; then
         mkdir -p -- "$GAO_MAC_VALIDATION_ARTIFACT_DIR"
         out=$(cd -- "$GAO_MAC_VALIDATION_ARTIFACT_DIR" && pwd -P)

@@ -9,7 +9,8 @@
     video: "video/*,.mp4,.webm,.mov",
     text: ".txt,.md,.vtt,.srt,text/plain,text/vtt",
   };
-  let status, prepared, operation, picked;
+  let status, prepared, operation, picked, resultToSave;
+  let savingResult = false;
   let manualText = "", aiKind = "url", aiText = "", notices = [], followSources = false;
 
   function draftList(env) {
@@ -66,7 +67,11 @@
     return '<section class="box inbox-input"><div class="section-header"><h2>AI 导入</h2>' +
       env.btn(status?.configured ? "OpenAI 设置" : "配置 OpenAI", "inbox-settings") +
       '</div><p class="meta">准备网页文字、图片或视频代表帧。先预览材料，再确认发送给 OpenAI。</p>' +
-      (prepared ? materialPreview(env) : '<form data-inbox-form="ai"><label class="meta" for="inbox-ai-kind">素材来源</label>' +
+      (resultToSave ? '<div class="inbox-materials"><h3>已生成 ' + resultToSave.drafts.length +
+        ' 项草稿，等待保存</h3><p class="meta">可以重试写入本机收件箱。</p><div class="inline-actions">' +
+        env.btn("重试保存草稿", "inbox-ai-save-result", savingResult ? 'disabled' : "", "primary") +
+        env.btn("放弃这次结果", "inbox-ai-discard-result", savingResult ? 'disabled' : "", "ghost") + "</div></div>" :
+        prepared ? materialPreview(env) : '<form data-inbox-form="ai"><label class="meta" for="inbox-ai-kind">素材来源</label>' +
         '<select id="inbox-ai-kind">' + options + "</select>" + source +
         '<div class="inline-actions"><button type="submit" class="primary"' + (operation ? " disabled" : "") +
         '>准备材料</button></div></form>') + note + "</section>";
@@ -132,7 +137,7 @@
   }
 
   async function prepare(env) {
-    if (operation) return;
+    if (operation || resultToSave) return;
     if (aiKind !== "url" && aiKind !== "text" && !picked) throw new Error("请先选择本地素材。");
     if (aiKind === "url" && !aiText.trim()) throw new Error("请填写公开网址。");
     if (aiKind === "text" && !picked && !aiText.trim()) throw new Error("请填写文字、字幕或选择文件。");
@@ -196,12 +201,27 @@
       if (operation !== pending) return;
       if (!result.drafts?.length) throw new Error("模型没有找到可用的行程信息。可换用截图、字幕或确认短信。");
       prepared = undefined;
-      aiText = "";
-      await stash(env, result.drafts, result.warnings || []);
+      resultToSave = result;
     } catch (error) {
       if (operation === pending) throw error;
     } finally {
       if (operation === pending) { operation = undefined; env.render(); }
+    }
+    await saveResult(env);
+  }
+
+  async function saveResult(env) {
+    if (!resultToSave || savingResult) return;
+    savingResult = true;
+    try {
+      await stash(env, resultToSave.drafts, resultToSave.warnings || []);
+      resultToSave = undefined;
+      aiText = "";
+    } catch (error) {
+      throw new Error("草稿暂未写入。可处理本机资料问题后重试保存。" + (error?.message ? " " + error.message : ""));
+    } finally {
+      savingResult = false;
+      env.render();
     }
   }
 
@@ -282,8 +302,7 @@
     }
     if (trip.items.some(existing => existing.importKey === original.importKey)) throw new Error("该项目已经合入此行程。");
     const candidate = { ...item, id: finalId };
-    const warnings = (window.GaoPlanner.inspectTrip({ ...trip, items: [...trip.items, candidate] }).get(finalId) || [])
-      .filter(hint => hint.kind === "warning").map(hint => hint.text);
+    const warnings = window.GaoPlanner.itemWarnings(trip, candidate);
     if (warnings.length && !window.confirm(warnings.join("\n") + "\n仍将它加入行程？")) return;
     await env.commit(data => {
       if (target === "new") data.trips.push(trip);
@@ -325,6 +344,13 @@
     else if (name === "inbox-settings") await settings(env);
     else if (name === "inbox-ai-send") await extract(env);
     else if (name === "inbox-ai-cancel") await cancel(env);
+    else if (name === "inbox-ai-save-result") await saveResult(env);
+    else if (name === "inbox-ai-discard-result") {
+      if (!savingResult && window.confirm("放弃这次尚未保存的草稿？")) {
+        resultToSave = undefined;
+        env.render();
+      }
+    }
     else if (name === "inbox-remove") {
       if (window.confirm("移除此草稿？")) {
         await env.commit(library => { library.inbox = library.inbox.filter(row => row.id !== data.id); });
@@ -345,5 +371,5 @@
     return true;
   }
 
-  window.GaoInbox = { page, action, change, input, submit };
+  window.GaoInbox = { page, action, change, input, submit, hasUnsavedResult: () => Boolean(resultToSave) };
 })();

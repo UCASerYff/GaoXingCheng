@@ -63,6 +63,7 @@ VSVersionInfo(
             '--name', 'GaoXingCheng', '--icon', $icon, '--version-file', $resource,
             '--manifest', (Join-Path $PSScriptRoot 'GaoXingCheng.exe.manifest'),
             '--collect-all', 'webview', '--collect-all', 'pythonnet', '--collect-all', 'clr_loader',
+            '--copy-metadata', 'tzdata',
             '--add-data', "$app;app", '--add-data', "$appIcon;app",
             '--add-data', "$assets;assets", '--add-data', "$icon;.", '--add-data', "$versionFile;.",
             '--add-data', "$buildFile;.", '--distpath', $payload, '--workpath', (Join-Path $build 'freeze'),
