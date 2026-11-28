@@ -2,12 +2,14 @@
 
 搞行程是搞系列独立的离线行程工作台，用来安排旅行、出差和会议。关闭主窗口后，可从 Windows 通知区域或 macOS 菜单栏重开。需要完全退出时，使用托盘或应用菜单中的退出操作。
 
-本轮 Win 和 Mac 验证候选为 V1.02+3。Windows 本机现用版是 V1.01+2。
+Windows 和 macOS 源码共用 V1.03+4，公开安装包见项目发行页。[GitHub Releases](https://github.com/UCASerYff/GaoXingCheng/releases)
 
 - 在日期与时间线上整理交通、酒店、会场、地址、预订编号和本地附件。跨时区的安排可分别指定开始、结束时区，并按原时区或选定时区查看。
 - 每次行程有独立的行前清单。快速搜索支持名称、日期、地址、预订编号和附件名。
 - 行程卡可离线打开并手动导出纯文本。分享前可以预览，也可以选择是否包含预订编号。附件留在本机。
 - 足迹支持记录地点、查看离线分布和到访统计，并关联到任一行程。可导入搞节奏历史记录，保留原有年、月、日精度、里程碑资料以及照片。
+- 「旅行列车」从有坐标的到访地点解锁车站。在站间巡游，获得物资以建造、升级和编排五节车厢。可以查看车厢内部、路上进度和已收集的旅行照片。
+- 地图小组件直接使用搞行程的足迹。Windows 从托盘选择「点亮地图小组件」。macOS 的小组件库中选择「搞行程」。
 
 ## 行程收件箱与计划
 
@@ -23,13 +25,13 @@
 
 ## 安装和资料
 
-Windows 10/11 x64 需要 Microsoft Edge WebView2 Runtime。现用 V1.01+2 的安装包是 `GaoXingCheng-Windows-1.01-build2-x64.msi`，V1.02+3 候选包为 `GaoXingCheng-Windows-1.02-build3-x64.msi`。本轮 Mac 正式拟交付 `GaoXingCheng-1.02.dmg`，由原 Mac 签名，支持 Apple Silicon 与 macOS 14 或以上。
+Windows 10/11 x64 需要 Microsoft Edge WebView2 Runtime。V1.03+4 的 Windows 包名是 `GaoXingCheng-Windows-1.03-build4-x64.msi`，macOS 正式包名是 `GaoXingCheng-1.03.dmg`，支持 Apple Silicon 与 macOS 14 或以上。
 
 行程、清单、足迹和迁移索引在独立的 `library.json` 中，附件按内容摘要保存。Windows 资料目录为 `%APPDATA%\GaoSeries\GaoXingCheng`。macOS 资料目录为 `~/Library/Application Support/GaoSeries/GaoXingCheng`。升级和卸载保留这些资料。
 
 - [Windows 安装和构建](windows/README.md)
 - [macOS 签名、测试和安装](mac/README.md)
 
-## 导入原足迹
+## 导入历史足迹与列车
 
-先安装搞行程并完全退出搞节奏。在搞行程的「足迹」页选择「导入或重新核对」。macOS 无法读取原共享目录时，可选择原足迹库文件夹。导入后核对旧记录的日期精度、地点、旅行和照片。已有的行程关联会在重新导入时保留。若提示旧照片缺失或无法读取，先检查原照片和目录权限，再重新核对。 [macOS 足迹交接与旧链接](mac/README.md#足迹交接)
+完全退出搞节奏后，在搞行程的「足迹」页选择「导入或重新核对」。也可以手动选择旧资料，保留 `footprints.sqlite` 和同目录的 `Photos`。导入后核对旧记录、原照片和「旅行列车」的存档。已有行程关联与同源导入后的本机列车进度会保留。两边的列车进度都变化时，足迹可以迁入，两份列车状态保留并提示冲突。[迁入与切换验收](handoff/Footprints-Train-1.03.md)

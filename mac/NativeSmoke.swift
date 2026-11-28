@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import ImageIO
@@ -47,9 +48,10 @@ enum NativeSmoke {
             try await verifyDraftDeletion(browser)
             try await verifyPlanner(browser)
             try await migrate(browser)
+            try await verifyTrainEntry(browser)
             try await reopen(browser)
             try inspectPersisted(store, source: source)
-            print("通过 Mac 原生 WKWebView 验证：本机桥、原生确认、订单与日历收件、校对合入、跨时区与午夜、改签批量平移、清单模板、到访与行程分享、旧记录和附件重载。")
+            print("通过 Mac 原生 WKWebView 验证：本机桥、原生确认、订单与日历收件、行程和旧足迹重载、旅行列车窗口和深链。")
             exit(0)
         } catch {
             fail(error.localizedDescription)
@@ -60,6 +62,21 @@ enum NativeSmoke {
         guard let pending = nextSheet, pending.message == message else { return nil }
         nextSheet = nil
         return pending.action
+    }
+
+    private static func verifyTrainEntry(_ browser: WKWebView) async throws {
+        try await require(browser, """
+            const state = await window.gaoNative('bootstrap', {});
+            if (!state.nativeTrain) return false;
+            return (await window.gaoNative('openTrain', {})).opened === true;
+            """, "通过实际 WebKit 桥打开原生列车窗口")
+        guard let train = NSApp.windows.first(where: { $0.title == "旅行列车" && $0.isVisible }),
+              let route = URL(string: TrainTransfer.route) else { throw Failure(step: "旅行列车窗口不可见") }
+        train.close()
+        NSApp.delegate?.application?(NSApp, open: [route])
+        guard train.isVisible else { throw Failure(step: "列车深链没有重开原列车窗口") }
+        train.close()
+        browser.window?.makeKeyAndOrderFront(nil)
     }
 
     private static func ingest(_ browser: WKWebView) async throws {

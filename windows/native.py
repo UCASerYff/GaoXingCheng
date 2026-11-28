@@ -91,7 +91,7 @@ class SingleInstance:
             raise c.WinError(c.get_last_error())
         self.existing = c.get_last_error() == 183
 
-    def activate(self, footprints=False) -> bool:
+    def activate(self, route=0) -> bool:
         import time
 
         for _ in range(80):
@@ -100,7 +100,7 @@ class SingleInstance:
                 pid = w.DWORD()
                 bind(user, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))(hwnd, c.byref(pid))
                 bind(user, "AllowSetForegroundWindow", w.BOOL, w.DWORD)(pid)
-                return bool(post(hwnd, WM_CONTROL, int(footprints), 0))
+                return bool(post(hwnd, WM_CONTROL, route, 0))
             time.sleep(0.05)
         return False
 
@@ -139,11 +139,13 @@ class WindowIcons:
 
 
 class Tray:
-    def __init__(self, identity: str, path: Path, show, exit_app):
+    def __init__(self, identity: str, path: Path, show, exit_app, widget, train):
         self.name = identity
         self.icons = WindowIcons(path)
         self.show = show
         self.exit = exit_app
+        self.widget = widget
+        self.train = train
         self.ready = threading.Event()
         self.window = None
         self.active = False
@@ -185,6 +187,8 @@ class Tray:
             return
         try:
             append_menu(menu, 0, 1, "打开搞行程")
+            append_menu(menu, 0, 4, "旅行列车")
+            append_menu(menu, 0, 3, "点亮地图小组件")
             append_menu(menu, 0, 2, "退出搞行程")
             cursor = w.POINT()
             get_cursor(c.byref(cursor))
@@ -195,6 +199,10 @@ class Tray:
                 self.show()
             elif action == 2:
                 self.exit()
+            elif action == 3:
+                self.widget()
+            elif action == 4:
+                self.train()
         finally:
             destroy_menu(menu)
 
@@ -212,7 +220,7 @@ class Tray:
         elif message in (0x007E, 0x02E0, 0x001A):  # display, DPI, system settings
             self._attach(hwnd)
         elif message == WM_CONTROL:
-            self.show(bool(wparam))
+            self.show(wparam)
         elif message == WM_EXIT:
             self.exit()
         elif message == WM_NOTIFY:

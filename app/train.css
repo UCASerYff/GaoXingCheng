@@ -1,0 +1,38 @@
+.train-board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(235px, 30%); gap: 16px; }
+.train-controls { display: grid; gap: 10px; align-content: start; }
+.train-controls :is(h2,h3,p), .train-section :is(h2,p) { margin: 0; }
+.train-controls select, #train-trip { max-width: 100%; }
+.train-balance strong { font-size: 1.55em; color: #73501f; }
+.train-collection { display: grid; grid-template-columns: repeat(4,1fr); gap: 7px; }
+.train-collection div { display: grid; text-align: center; border-radius: 8px; padding: 6px; background: #f6efe2; }
+.train-collection span, .train-stations small { font-size: .8em; }
+.train-section { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.train-carriages { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 10px; }
+.train-carriages article > :is(h3,p) { margin: 0 0 10px; }
+#travel-train progress { width: 100%; accent-color: #977644; }
+.train-stations { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.train-stations > div { display: grid; justify-items: center; padding: 5px; }
+.train-stations button { min-height: 28px; }
+.train-map { margin-top: 10px; }
+.fp-train-world, .fp-train-interior { position: relative; overflow: hidden; border-radius: 16px; background: #adcfe0; width: 100%; }
+.fp-train-world { height: clamp(320px, 52vh, 490px); }
+.fp-train-world.has-webgl-world + .fp-train-scene { display: none; }
+.fp-train-interior { height: min(340px, 48vh); background: #54665f; }
+.train-interior-unavailable { display: grid; place-items: center; color: white; }
+.gao-world-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; outline-offset: -4px; }
+.gao-world-canvas:active { cursor: grabbing; }
+.fp-train-world-caption { position: absolute; inset: 14px 16px auto; pointer-events: none; color: white;
+  text-shadow: 0 1px 4px #111, 0 1px 12px #24342e; }
+.fp-train-world-caption strong { display: block; font-size: 18px; }
+.fp-train-world-caption span { font-size: 12px; }
+.fp-3d-info { position: absolute; inset: auto 12px 12px; border: 1px solid #d5cabc; padding: 8px 11px; border-radius: 10px;
+  background: #fffdf6; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fp-3d-info[hidden] { display: none; }
+.fp-3d-info .row { display: flex; gap: 7px; }
+.fp-train-scene { min-height: 235px; height: 100%; display: flex; flex-wrap: wrap; align-content: center; align-items: center;
+  justify-content: center; gap: 6px; padding: 15px; border-radius: 16px; background: linear-gradient(#b4d7e8 65%,#849679 65%); }
+.train-locomotive, .train-car { display: block; padding: 9px; border: 2px solid #dcc08b; border-radius: 6px;
+  color: #fffaea; background: #364c48; font-weight: 650; }
+@media (max-width: 860px) {
+  .train-board { grid-template-columns: minmax(0, 1fr); }
+}

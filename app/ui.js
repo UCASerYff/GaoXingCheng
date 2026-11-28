@@ -41,9 +41,10 @@
     messageTimer = setTimeout(() => { toast.textContent = ""; }, 5500);
   }
 
-  function route(next, id, anchor, action) {
-    if (!state) { routePending = [next, id, anchor, action]; return; }
-    page = ["trips", "today", "inbox", "checklist", "footprints"].includes(next) ? next : "trips";
+  function route(next, id, anchor, action, scope) {
+    if (!state) { routePending = [next, id, anchor, action, scope]; return; }
+    page = ["trips", "today", "inbox", "checklist", "footprints", "train"].includes(next) ? next : "trips";
+    if (scope === "china" || scope === "world") mapScope = scope;
     selectedTrip = id;
     render();
     window.scrollTo(0, 0);
@@ -172,23 +173,24 @@
   function footprintsPage() {
     const visits = [...library().footprints].sort((a, b) => (b.visitedAt || "").localeCompare(a.visitedAt || ""));
     const stats = core.footprintStats(visits);
-    const available = state.legacyAvailable || state.legacyRoute || state.legacyPicker;
+    const available = state.legacyAvailable || state.legacyPicker;
     const receipts = Object.values(library().imports);
     const receipt = receipts.find(entry => entry?.counts);
-    const text = receipt ? "上次核验完成。原资料始终保存在搞节奏，可再次检查新增或修改的记录。" :
-      "读取原足迹库和照片，保留历史日期精度与旧旅程的归属。";
-    const migration = available || receipts.length ? '<details class="migration"><summary>搞节奏足迹迁移</summary><p class="lead">' + e(text) +
+    const text = receipt ? "已导入历史足迹。可用原数据库和照片重新核对，也可以查回已导入的资料。" :
+      "读取旧足迹库与同目录的照片，包括日期、历史旅程和旅行列车存档。";
+    const migration = available || receipts.length ? '<details class="migration"><summary>导入搞节奏历史资料</summary><p class="lead">' + e(text) +
+      (state.legacyWarning ? '</p><p class="lead">' + e(state.legacyWarning) : "") +
       '</p><div class="inline-actions">' + btn("导入或重新核对", "import", "", "primary") +
-      (state.legacyRoute && !state.legacyTransferred ? btn("在搞节奏查看", "legacy") : "") + "</div></details>" : "";
-    const map = visits.some(visit => Number.isFinite(visit.latitude) && Number.isFinite(visit.longitude)) ?
-      '<label class="meta">地图范围 <select id="map-scope"><option value="world">世界</option><option value="china"' +
+      (state.chooseLegacyFile ? btn("选取 SQLite 文件", "pick-legacy") : "") + "</div></details>" : "";
+    const map = '<label class="meta">地图范围 <select id="map-scope"><option value="world">世界</option><option value="china"' +
       (mapScope === "china" ? " selected" : "") + '>中国</option></select></label>' +
       '<canvas id="visit-map" class="map" role="img" aria-label="足迹地图，地点也在下方列表中"></canvas>' +
-      '<p class="meta">底图资料源自 Natural Earth 和搞节奏的离线地图。</p>' : "";
+      '<p class="meta">底图资料源自 Natural Earth。</p>';
     const years = stats.years.map(([year, count]) => "<div><span>" + e(year) + "</span><strong>" + count + "</strong></div>").join("");
     return heading("足迹", visits.length ? visits.length + " 条记录 · " + stats.places + " 个地点" : "",
-      btn("＋ 记录足迹", "new-visit", "", "primary")) + migration +
-      (map || years ? '<section class="box day"><h2>足迹分布</h2>' + map + '<div class="chart">' + years + "</div></section>" : "") +
+      btn("＋ 记录足迹", "new-visit", "", "primary") +
+      (state.desktopWidget ? btn("点亮地图小组件", "footprint-widget") : "")) + migration +
+      '<section class="box day"><h2>足迹分布</h2>' + map + '<div class="chart">' + years + "</div></section>" +
       '<div class="day">' + (visits.length ? '<div class="cards">' + visits.map(visit => {
         const trip = findTrip(visit.tripId);
         const legacy = visit.legacy;
@@ -213,9 +215,11 @@
       if (button.dataset.page === page) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
+    window.GaoTrain.unmount(content);
     const pages = { trips: tripsPage, today: () => planner.todayPage(environment), inbox: () => inbox.page(environment),
-      footprints: footprintsPage, checklist: checklistPage };
+      footprints: footprintsPage, checklist: checklistPage, train: () => window.GaoTrain.page(environment) };
     content.innerHTML = pages[page]();
+    if (page === "train") window.GaoTrain.mount(content, environment);
     const map = document.querySelector("#visit-map");
     if (map) {
       drawMap(map);
@@ -517,19 +521,27 @@
           });
           render();
           break;
-        case "legacy": await native("openLegacy"); break;
-        case "import": {
+        case "footprint-widget": await native("showFootprintWidget"); break;
+        case "train-station": route("footprints", undefined, id); break;
+        case "open-native-train": await native("openTrain"); break;
+        case "import":
+        case "pick-legacy": {
           button.disabled = true;
           try {
             while (activeWrite) await activeWrite;
             const oldResult = state.legacyTransferred;
-            const operation = native("importLegacy");
+            const operation = native(action === "pick-legacy" ? "pickLegacy" : "importLegacy");
             activeWrite = operation;
             const { library: next, importResult } = await operation;
+            if (importResult?.cancelled) break;
             state.library = next;
             state.legacyTransferred = importResult?.transferred ?? oldResult;
+            if (importResult?.trainStatus) state.legacyWarning = importResult.trainStatus === "conflict" ?
+              "两边的列车进度均有变化。已保留旧列车存档和搞行程当前进度。" : "";
             render();
-            const details = importResult?.message || ("核对完成，新增 " + (importResult?.added ?? 0) + " 条历史足迹。");
+            const conflict = importResult?.trainStatus === "conflict" ?
+              " 两边的列车进度均有变化，旧存档已归档，搞行程的游玩进度已保留。" : "";
+            const details = (importResult?.message || ("核对完成，新增 " + (importResult?.added ?? 0) + " 条历史足迹。")) + conflict;
             message(details);
           } finally { activeWrite = null; button.disabled = false; }
           break;

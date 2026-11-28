@@ -128,6 +128,8 @@ final class LibraryStore {
 
     static func publicLibrary(_ library: JSON) -> JSON {
         var result = library
+        result.removeValue(forKey: "travelTrain")
+        result.removeValue(forKey: "travelTrainMigration")
         let imports = library["imports"] as? [String: JSON] ?? [:]
         result["imports"] = imports.mapValues { $0.filter { ["fingerprint", "counts"].contains($0.key) } }
         result["footprints"] = (library["footprints"] as? [JSON] ?? []).map(publicFootprint)
@@ -156,6 +158,15 @@ final class LibraryStore {
         }
         try persist(library)
         return library
+    }
+
+    // The app's only writer also owns the train. Gameplay leaves planner revisions stable and planner writes retain native progress.
+    func updateTrainFields(_ fields: JSON, ownedKeys: [String]) throws {
+        var library = try read()
+        var state = library["travelTrain"] as? JSON ?? [:]
+        for key in ownedKeys { state[key] = fields[key] }
+        library["travelTrain"] = state
+        try persist(library)
     }
 
     func attachment(from url: URL) throws -> JSON {

@@ -69,6 +69,36 @@
     return points;
   }
 
+  function drawJourney(context, journey, progress, locate) {
+    const from = journey.origin, to = journey.destination;
+    if (![from?.longitude, from?.latitude, to?.longitude, to?.latitude].every(Number.isFinite)) return;
+    const difference = (to.longitude - from.longitude + 540) % 360 - 180;
+    const at = fraction => {
+      const longitude = from.longitude + fraction * difference;
+      return { longitude: (longitude + 540) % 360 - 180, latitude: from.latitude + (to.latitude - from.latitude) * fraction };
+    };
+    context.beginPath();
+    let previous;
+    for (let segment = 0; segment <= 40; segment++) {
+      const next = at(segment / 40);
+      const [x, y] = locate(next);
+      if (!previous || Math.abs(previous.longitude - next.longitude) > 180) context.moveTo(x, y);
+      else context.lineTo(x, y);
+      previous = next;
+    }
+    context.lineWidth = 2;
+    context.strokeStyle = "#477467";
+    context.stroke();
+    const [x, y] = locate(at(progress));
+    context.beginPath();
+    context.arc(x, y, 5.5, 0, 2 * Math.PI);
+    context.fillStyle = "#25483e";
+    context.fill();
+    context.lineWidth = 1.5;
+    context.strokeStyle = "#fffdf7";
+    context.stroke();
+  }
+
   function draw(canvas, visits, options = {}) {
     if (!canvas) return [];
     const width = canvas.clientWidth;
@@ -87,7 +117,8 @@
     const scale = Math.min(Math.max(1, width - 22) / (x1 - x0), Math.max(1, height - 18) / (y1 - y0));
     const dx = width / 2 - (x1 + x0) * scale / 2;
     const dy = height / 2 - (y1 + y0) * scale / 2;
-    const visited = new Set(visits.map(visit => scope === "china" ? visit.legacy?.provinceId : visit.legacy?.countryId));
+    const visited = new Set(visits.map(visit => scope === "china" ?
+      visit.legacy?.provinceId ?? visit.provinceID : visit.legacy?.countryId ?? visit.countryID));
 
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.fillStyle = "#f3efe5";
@@ -114,6 +145,10 @@
       context.lineWidth = 1.2;
       context.stroke();
     }
+    if (options.journey) drawJourney(context, options.journey, options.progress, place => {
+      const [x, y] = project(place.longitude, place.latitude, scope);
+      return [x * scale + dx, y * scale + dy];
+    });
     return points;
   }
 

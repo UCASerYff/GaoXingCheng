@@ -5,6 +5,7 @@ import SQLite3
 @main
 struct ModelTest {
     private static let visitIDs = ["Day", "month", "unknown", "year"]
+    private static let orphanPhotoID = "B66523BA-C935-49CA-BB92-32420FE4D76E"
 
     static func main() throws {
         let arguments = CommandLine.arguments.dropFirst()
@@ -20,6 +21,7 @@ struct ModelTest {
         let jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z"
         guard let content = Data(base64Encoded: jpeg) else { throw LibraryError("fixture photo invalid") }
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        try content.write(to: photos.appendingPathComponent(orphanPhotoID + ".jpg"))
         let source = RhythmFootprints(directory: sourceRoot, geography: nil, group: nil)
         try generateLegacy(source.database, photo: photo.lastPathComponent, photoID: photoID, bytes: content)
         if arguments.first == "--prepare" {
@@ -31,12 +33,15 @@ struct ModelTest {
         let target = root.appendingPathComponent("new", isDirectory: true)
         try verifyMigration(source, photo: photo, content: content, target: target)
         try verifyAfterReopen(source, photoID: photoID, original: content, target: target)
+        try verifyTrain(source, photoID: photoID, root: root)
+        try verifyStandaloneTrain(root)
+        try verifyBundledCatalog(root)
         try verifyInboxAndTemplates(root.appendingPathComponent("planner", isDirectory: true))
         let corrupt = root.appendingPathComponent("corrupt", isDirectory: true)
         try FileManager.default.createDirectory(at: corrupt, withIntermediateDirectories: false)
         try Data("no library".utf8).write(to: corrupt.appendingPathComponent("user-file"))
         try expectError("missing main library") { _ = try LibraryStore(directory: corrupt) }
-        print("合成旧足迹、重开后原 ID、JPEG 附件、重试去重、原资料保留和链接契约核验通过。")
+        print("合成旧足迹、重开后原 ID、JPEG 附件、列车重试和一次性结算、原资料保留和链接契约核验通过。")
     }
 
     private static func verifyMigration(_ source: RhythmFootprints, photo: URL, content: Data, target: URL) throws {
@@ -66,10 +71,17 @@ struct ModelTest {
         let importedPhoto = try store.readableAttachment(attachment)
         try check(try Data(contentsOf: importedPhoto) == content, "historical bytes not preserved")
         try source.prepareHandoff(store)
-        let proofFile = target.appendingPathComponent("footprints-mac-handoff.json")
+        let proofFile = target.appendingPathComponent(RhythmFootprints.handoffFilename)
         let proof = try JSONSerialization.jsonObject(with: Data(contentsOf: proofFile)) as? JSON
         try check((proof?["visitIds"] as? [String])?.count == 4, "handoff visit count")
-        try check((proof?["assets"] as? [JSON])?.count == 1, "handoff attachment count")
+        try check((proof?["assets"] as? [JSON])?.count == 2, "handoff attachment count includes unlinked original")
+        try check(proof?["schemaVersion"] as? Int == 2 && proof?["sourceEvidence"] as? String == "sqlite", "v2 SQLite proof")
+        try check(proof?["sourcePath"] as? String == source.database.resolvingSymlinksInPath().path, "v2 SQLite source path")
+        try check((proof?["train"] as? JSON)?["outcome"] as? String == "seeded", "train handoff outcome")
+        let orphan = photo.deletingLastPathComponent().appendingPathComponent(orphanPhotoID + ".jpg")
+        try Data([0xFF]).write(to: orphan, options: .atomic)
+        try expectError("handoff validates old unlinked original bytes again") { try source.prepareHandoff(store) }
+        try content.write(to: orphan, options: .atomic)
 
         let rawImports = (imported["imports"] as? JSON)?[RhythmFootprints.archiveKey] as? JSON
         let visibleImports = (edited["imports"] as? JSON)?[RhythmFootprints.archiveKey] as? JSON
@@ -131,7 +143,8 @@ struct ModelTest {
             guard let kind = row["kind"] as? String, let id = row["id"] as? String else { return nil }
             return kind + ":" + id
         }.sorted()
-        let expected = (["city:c-fixture", "meta:main", "photo:" + photoID, "trip:t-fixture"] + visitIDs.map { "visit:" + $0 }).sorted()
+        let expected = (["city:c-fixture", "meta:main", "photo:" + photoID, "photo:" + orphanPhotoID,
+                         "trip:t-fixture"] + visitIDs.map { "visit:" + $0 }).sorted()
         try check(archivedIDs == expected, "exact old SQLite row identities after reopen")
         let attachmentURL = try reopened.readableAttachment(attachment)
         let bytes = try Data(contentsOf: attachmentURL)
@@ -174,12 +187,122 @@ struct ModelTest {
     private static func verifyRouteContract(_ source: RhythmFootprints) throws {
         try check(RhythmFootprints.groupID == "5G96498KGJ.com.gaojiezou.rhythm", "legacy group identity changed")
         try check(RhythmFootprints.sourceBundleID == "com.gaojiezou.rhythm", "legacy app identity changed")
-        try check(RhythmFootprints.sourceURL == "gaojiezou://footprints/map", "legacy fallback URL changed")
+        try check(TrainTransfer.route == "gaoxingcheng://footprints/train", "incoming train URL changed")
         try check(source.database.path == source.directory.appendingPathComponent("footprints.sqlite").path, "legacy database basename changed")
         let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: assets.appendingPathComponent("Info.plist")), options: [], format: nil) as? JSON
         let urlTypes = plist?["CFBundleURLTypes"] as? [JSON]
         try check(urlTypes?.first?["CFBundleURLSchemes"] as? [String] == ["gaoxingcheng"], "incoming route scheme changed")
+    }
+
+    private static func verifyTrain(_ source: RhythmFootprints, photoID: String, root: URL) throws {
+        let directory = root.appendingPathComponent("train", isDirectory: true)
+        let before = try Data(contentsOf: source.database)
+        let initial = try fixtureTrain(photoID: photoID)
+        let now = Date(timeIntervalSinceReferenceDate: 700_000_200)
+        let initialState = try TrainTransfer.decode(initial)
+        do {
+            let store = try LibraryStore(directory: directory)
+            _ = try source.importInto(store)
+            let imported = try store.read()
+            try check(try TrainTransfer.hash(imported[TrainTransfer.stateKey] ?? [:]) == TrainTransfer.hash(initial),
+                      "original train, complete route, claim IDs and unknown field")
+            let priorFile = directory.appendingPathComponent("footprints-mac-handoff.json")
+            let priorReceipt = Data("v1 left intact".utf8)
+            try priorReceipt.write(to: priorFile)
+            var firstVersion = imported
+            firstVersion.removeValue(forKey: TrainTransfer.stateKey)
+            firstVersion.removeValue(forKey: TrainTransfer.migrationKey)
+            _ = try store.commit(firstVersion, revision: 1)
+            try RhythmFootprints.prepareArchivedHandoff(store, currentSource: nil)
+            let proofFile = directory.appendingPathComponent(RhythmFootprints.handoffFilename)
+            let proof = try JSONSerialization.jsonObject(with: Data(contentsOf: proofFile)) as? JSON
+            try check(proof?["sourceEvidence"] as? String == "verified-import", "v1 raw archive can seed a train without the old app")
+            try check(proof?["sourcePath"] is NSNull, "archive-only receipt does not claim an SQLite source")
+            try check(try Data(contentsOf: priorFile) == priorReceipt, "v1 handoff receipt was overwritten")
+            let settled = try TravelTrainSnapshot.load(store, action: .finish(autoTour: false), now: now)
+            try check(settled.journal.train.materials == initialState.materials + 3 && settled.journal.train.cruiseCount == 8,
+                      "gains one claimed arrival reward")
+            try check(settled.journal.train.journey?.completed == true && settled.journal.train.currentStation?.id == "cn-110000",
+                      "arrived from original Cocoa timestamps and City snapshots")
+            _ = try source.importInto(store)
+            let second = try TravelTrainSnapshot.load(store, action: .refresh, now: now)
+            try check(second.journal.train == settled.journal.train, "duplicate import or poll charged the old trip again")
+            try check(try Data(contentsOf: source.database) == before, "train migration wrote to source")
+            try source.prepareHandoff(store)
+            let retained = try JSONSerialization.jsonObject(with: Data(contentsOf: proofFile)) as? JSON
+            try check((retained?["train"] as? JSON)?["outcome"] as? String == "retained", "retains receiver changes in the proof")
+        }
+        let reopened = try LibraryStore(directory: directory)
+        let beforeConflict = try TrainTransfer.decode(reopened.read()[TrainTransfer.stateKey])
+        var changed = initial
+        changed["materials"] = 32
+        try writeTrain(changed, in: source.database)
+        let conflict = try source.importInto(reopened)
+        let statistics = conflict["importResult"] as? JSON
+        try check(statistics?["trainStatus"] as? String == "conflict", "divergent trains conflict")
+        try check(try TrainTransfer.decode(reopened.read()[TrainTransfer.stateKey]) == beforeConflict,
+                  "divergent train overwrote receiver progress")
+        try expectError("divergent trains cannot create a new success receipt") { try source.prepareHandoff(reopened) }
+        try writeTrain(initial, in: source.database)
+    }
+
+    private static func verifyBundledCatalog(_ root: URL) throws {
+        guard let catalogPath = ProcessInfo.processInfo.environment["GAO_TEST_GEOGRAPHY"] else { return }
+        let sourceDirectory = root.appendingPathComponent("builtin-source", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: false)
+        let source = RhythmFootprints(directory: sourceDirectory, geography: URL(fileURLWithPath: catalogPath), group: nil)
+        var db: OpaquePointer?
+        guard sqlite3_open(source.database.path, &db) == SQLITE_OK else { throw LibraryError("builtin fixture open failed") }
+        defer { sqlite3_close(db) }
+        try execute(db, "CREATE TABLE items(kind TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(kind,id))")
+        try row(db, "meta", "main", ["schema": 1])
+        try row(db, "visit", "builtin", ["id": "builtin", "cityID": "cn-110000", "date": ["precision": "unknown"],
+                                         "note": "", "photoIDs": []])
+        let store = try LibraryStore(directory: root.appendingPathComponent("builtin-receiver", isDirectory: true))
+        let result = try source.importInto(store)
+        let saved = (result["library"] as? JSON)?["footprints"] as? [JSON]
+        try check((saved?.first?["legacy"] as? JSON)?["cityId"] as? String == "cn-110000" &&
+                  saved?.first?["latitude"] is Double, "built-in Beijing resolves from the receiver catalog alone")
+        try source.prepareHandoff(store)
+        let file = store.directory.appendingPathComponent(RhythmFootprints.handoffFilename)
+        let receipt = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON
+        let train = receipt?["train"] as? JSON
+        try check(train?["sourceSHA256"] is NSNull && train?["outcome"] as? String == "no-source-train", "absent train receipt")
+    }
+
+    private static func verifyStandaloneTrain(_ root: URL) throws {
+        let directory = root.appendingPathComponent("standalone-receiver", isDirectory: true)
+        let start = Date(timeIntervalSinceReferenceDate: 700_100_000)
+        let visitIDs = ["brand-new-dalian", "brand-new-qingdao"]
+        do {
+            let store = try LibraryStore(directory: directory)
+            var library = try store.read()
+            library["footprints"] = [
+                ["id": visitIDs[0], "title": "大连", "latitude": 38.90, "longitude": 121.62],
+                ["id": visitIDs[1], "title": "青岛", "latitude": 36.07, "longitude": 120.38],
+            ] as [JSON]
+            _ = try store.write(library, expectedRevision: 0)
+            let built = try TravelTrainSnapshot.load(store, action: .upgrade(.dining), now: start)
+            try check(built.journal.train.materials == 0 && built.journal.train.carriageLevels["dining"] == 1, "local footprint rewards build a carriage")
+            let departed = try TravelTrainSnapshot.load(store, action: .depart, now: start)
+            try check(departed.journal.train.journey?.reward == 3 && departed.journal.train.journey?.completed == false, "independent receiver departs")
+        }
+        let reopened = try LibraryStore(directory: directory)
+        let loaded = try TravelTrainSnapshot.load(reopened, action: .finish(autoTour: false), now: start.addingTimeInterval(601))
+        try check(loaded.journal.train.cruiseCount == 1 && loaded.journal.train.materials == 3,
+                  "local journey resumes and settles after independent restart")
+        let recorded = try reopened.read()["footprints"] as? [JSON]
+        try check(recorded?.compactMap { $0["id"] as? String } == visitIDs, "virtual rides leave real visits intact")
+
+        var staged: JSON = [:]
+        try expectError("legacy train null is different from a missing key") { _ = try TrainTransfer.importTrain(NSNull(), into: &staged) }
+        try expectError("invalid train fields cannot produce an empty substitute") {
+            _ = try TrainTransfer.importTrain(["materials": "broken"], into: &staged)
+        }
+        _ = try TrainTransfer.importTrain(JSON(), into: &staged)
+        let proof = try TrainTransfer.proof(JSON(), in: staged)
+        try check(proof["sourceSHA256"] is String && proof["outcome"] as? String == "seeded", "explicit empty train still authenticates as a source object")
     }
 
     private static func check(_ assertion: @autoclosure () throws -> Bool, _ message: String) throws {
@@ -201,6 +324,45 @@ struct ModelTest {
         try execute(db, "INSERT OR REPLACE INTO items VALUES ('\(kind)', '\(id)', x'\(hex)')")
     }
 
+    private static func fixtureTrain(photoID: String) throws -> JSON {
+        let origin = City(id: "c-fixture", name: "合成市", english: "Fixture", aliases: "", countryID: "JPN",
+                          provinceID: "", province: "合成省", continent: "亚洲", longitude: 139.2, latitude: 35.1, isCustom: true)
+        let destination = City(id: "cn-110000", name: "北京", english: "Beijing", aliases: "", countryID: "CHN",
+                               provinceID: "110000", province: "北京市", continent: "亚洲", longitude: 116.40, latitude: 39.90, isCustom: false)
+        guard let id = UUID(uuidString: "A6B1EA74-70A4-47B0-ACC0-979B6386426B") else {
+            throw LibraryError("fixture UUID invalid")
+        }
+        var train = TrainState()
+        train.materials = 31
+        train.lifetimeMaterials = 123
+        train.carriageLevels = ["dining": 1, "sleeper": 2]
+        train.carriageOrder = ["dining", "sleeper"]
+        train.claimedVisitIDs = visitIDs
+        train.claimedCityIDs = [origin.id, destination.id]
+        train.claimedPhotoIDs = [photoID]
+        train.claimedTripIDs = ["t-fixture"]
+        train.claimedNoteIDs = ["Day"]
+        train.lastCruiseAt = Date(timeIntervalSinceReferenceDate: 700_000_050.5)
+        train.cruiseCount = 7
+        train.currentStation = origin
+        train.routeCityID = destination.id
+        train.journey = TrainJourney(id: id, origin: origin, destination: destination,
+                                     startedAt: Date(timeIntervalSinceReferenceDate: 700_000_050.5),
+                                     arrivesAt: Date(timeIntervalSinceReferenceDate: 700_000_180.5), reward: 3)
+        var raw = try TrainTransfer.encode(train)
+        raw["extensionFixture"] = ["keep": "原字段"]
+        return raw
+    }
+
+    private static func writeTrain(_ train: JSON, in url: URL) throws {
+        var db: OpaquePointer?
+        let opened = sqlite3_open(url.path, &db)
+        defer { sqlite3_close(db) }
+        guard opened == SQLITE_OK else { throw LibraryError("fixture reopen failed") }
+        try row(db, "meta", "main", ["schema": 1, "datasetVersion": "2026-09-21.1", "residentCityID": "c-fixture",
+                                     "modifiedAt": "2026-01-01T00:00:00Z", "train": train])
+    }
+
     private static func generateLegacy(_ url: URL, photo: String, photoID: String, bytes: Data) throws {
         var db: OpaquePointer?
         let opened = sqlite3_open(url.path, &db)
@@ -208,11 +370,13 @@ struct ModelTest {
         guard opened == SQLITE_OK else { throw LibraryError("fixture open failed") }
         try execute(db, "CREATE TABLE items(kind TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(kind,id))")
         try row(db, "meta", "main", ["schema": 1, "datasetVersion": "2026-09-21.1", "residentCityID": "c-fixture",
-                                     "modifiedAt": "2026-01-01T00:00:00Z", "train": ["lifetimeMaterials": 123, "claimedVisitIDs": ["Day"]]])
+                                     "modifiedAt": "2026-01-01T00:00:00Z", "train": try fixtureTrain(photoID: photoID)])
         try row(db, "city", "c-fixture", ["id": "c-fixture", "name": "合成市", "countryID": "JPN", "isCustom": true,
                                          "province": "合成省", "latitude": 35.1, "longitude": 139.2, "aliases": "Fixture"])
         try row(db, "trip", "t-fixture", ["id": "t-fixture", "name": "原旅行", "note": "历史", "createdAt": "2020-02-29T09:10:00Z"])
         try row(db, "photo", photoID, ["id": photoID, "filename": photo, "sha256": LibraryStore.hash(bytes), "size": bytes.count])
+        try row(db, "photo", orphanPhotoID, ["id": orphanPhotoID, "filename": orphanPhotoID + ".jpg",
+                                             "sha256": LibraryStore.hash(bytes), "size": bytes.count])
         let dates: [JSON] = [["precision": "unknown"], ["precision": "year", "year": 1999],
                              ["precision": "month", "year": 2020, "month": 8],
                              ["precision": "day", "year": 2020, "month": 2, "day": 29]]

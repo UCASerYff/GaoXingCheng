@@ -141,7 +141,8 @@ def inspect_shell_source(path: Path) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("command", choices=("probe", "close", "open-from-tray", "exit", "tray-icon", "icon-source", "file"))
+    parser.add_argument("command", choices=("probe", "close", "open-from-tray", "exit", "tray-icon", "icon-source", "file",
+                                            "widget", "close-widget"))
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
     native.set_process_identity()
@@ -168,6 +169,7 @@ def main():
     with_id(tray, c.byref(target_pid))
     found = []
     dialogs = []
+    widgets = []
 
     @each_window
     def inspect(hwnd, _):
@@ -178,6 +180,8 @@ def main():
             title_of(hwnd, title, len(title))
             if title.value == native.APP_NAME or title.value.startswith(native.APP_NAME + " V"):
                 found.append(hwnd)
+            if title.value == native.APP_NAME + " · 点亮地图":
+                widgets.append(hwnd)
             classname = c.create_unicode_buffer(64)
             class_of(hwnd, classname, len(classname))
             if classname.value == "#32770" and is_visible(hwnd):
@@ -185,6 +189,12 @@ def main():
         return True
 
     get_windows(inspect, 0)
+    if args.command in ("widget", "close-widget"):
+        widget = next((handle for handle in widgets if is_visible(handle)), None)
+        if widget and args.command == "close-widget":
+            assert native.post(widget, native.WM_CLOSE, 0, 0)
+        print(json.dumps({"widget": widget, "visible": bool(widget)}))
+        return
     if len(found) != 1:
         print(json.dumps({"tray": tray, "windows": len(found)}))
         return

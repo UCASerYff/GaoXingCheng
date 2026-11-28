@@ -4,9 +4,9 @@ import SQLite3
 struct RhythmFootprints {
     static let groupID = "5G96498KGJ.com.gaojiezou.rhythm"
     static let sourceBundleID = "com.gaojiezou.rhythm"
-    static let sourceURL = "gaojiezou://footprints/map"
     static let archiveKey = "rhythmMac"
     static let archiveFormat = "GaoJieZou.mac.sqlite.items"
+    static let handoffFilename = "footprints-mac-handoff-v2.json"
 
     let directory: URL
     let geography: URL?
@@ -29,6 +29,16 @@ struct RhythmFootprints {
                                geography: geography, group: group)
     }
 
+    static func availableAutomatic(geography: URL?) throws -> RhythmFootprints? {
+        guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID),
+              try LibraryStore.exists(group.appendingPathComponent("Integration/Modules/Footprints/footprints.sqlite")) else { return nil }
+        return try automatic(geography: geography)
+    }
+
+    static func needsArchivedTrain(_ library: JSON) -> Bool {
+        library[TrainTransfer.migrationKey] == nil && (library["imports"] as? JSON)?[archiveKey] is JSON
+    }
+
     var database: URL { directory.appendingPathComponent("footprints.sqlite") }
 
     func importInto(_ store: LibraryStore) throws -> JSON {
@@ -43,19 +53,8 @@ struct RhythmFootprints {
         let places = try source.places(geography: geography)
         var attachments: [String: JSON] = [:]
         for photo in source.photos {
-            let name = photo["filename"] as? String ?? ""
-            guard let id = photo["id"] as? String, UUID(uuidString: id) != nil, name == id + ".jpg",
-                  let sha = photo["sha256"] as? String, LibraryStore.isSHA(sha),
-                  let bytesCount = photo["size"] as? Int else { throw LibraryError("旧足迹照片清单无效。") }
-            let photoDirectory = directory.appendingPathComponent("Photos", isDirectory: true)
-            try LibraryStore.requireDirectory(photoDirectory)
-            let file = photoDirectory.appendingPathComponent(name)
-            let size = try LibraryStore.requireFile(file, limit: 30 * 1024 * 1024)
-            let bytes = try Data(contentsOf: file)
-            guard size == bytesCount, bytes.count == bytesCount, LibraryStore.hash(bytes) == sha else {
-                throw LibraryError("旧足迹照片校验失败。请检查原资料后重试。")
-            }
-            attachments[id] = try store.storeAttachment(bytes, name: name)
+            let verified = try readPhoto(photo)
+            attachments[verified.id] = try store.storeAttachment(verified.bytes, name: verified.name)
         }
 
         let previousRawIDs = Set((previous?["visitIDs"] as? [String]) ?? [])
@@ -98,19 +97,116 @@ struct RhythmFootprints {
                                         "places": places.count, "attachments": attachments.count],
                              "visitIDs": previousRawIDs.union(currentIDs).sorted()]
         let sameArchive = try LibraryStore.jsonData(previous ?? [:]) == LibraryStore.jsonData(archive)
-        if !sameArchive || added > 0 || updated > 0 {
+        let train = try TrainTransfer.importTrain(source.meta["train"], into: &library)
+        if !sameArchive || added > 0 || updated > 0 || train.changed {
             imports[Self.archiveKey] = archive
             library["imports"] = imports
             library["footprints"] = footprints
             library = try store.commit(library, revision: revision)
         }
         return ["library": library, "importResult": ["added": added, "updated": updated,
-                "total": source.visits.count, "attachments": attachments.count, "unchanged": sameArchive]]
+                "total": source.visits.count, "attachments": attachments.count,
+                "unchanged": sameArchive && !train.changed, "trainStatus": train.status]]
     }
 
-    func prepareHandoff(_ store: LibraryStore) throws {
+    private func readPhoto(_ photo: JSON) throws -> (id: String, name: String, bytes: Data) {
+        guard let id = photo["id"] as? String, UUID(uuidString: id) != nil,
+              let name = photo["filename"] as? String, name == id + ".jpg",
+              let sha = photo["sha256"] as? String, LibraryStore.isSHA(sha),
+              let bytesCount = photo["size"] as? Int else { throw LibraryError("旧足迹照片清单无效。") }
+        let photoDirectory = directory.appendingPathComponent("Photos", isDirectory: true)
+        try LibraryStore.requireDirectory(photoDirectory)
+        let file = photoDirectory.appendingPathComponent(name)
+        let size = try LibraryStore.requireFile(file, limit: 30 * 1024 * 1024)
+        let bytes = try Data(contentsOf: file)
+        guard size == bytesCount, bytes.count == bytesCount, LibraryStore.hash(bytes) == sha else {
+            throw LibraryError("旧足迹照片校验失败。请检查原资料后重试。")
+        }
+        return (id, name, bytes)
+    }
+
+    func prepareHandoff(_ store: LibraryStore, confirmSourceIdle: () throws -> Void = {}) throws {
         let source = try read()
         let library = try store.read()
+        var proof = try Self.verifyHandoff(library, in: store, source: source, evidence: "sqlite")
+        proof["sourcePath"] = database.resolvingSymlinksInPath().standardizedFileURL.path
+        for photo in source.photos { _ = try readPhoto(photo) }
+        guard try read().fingerprint == source.fingerprint else {
+            throw LibraryError("校验期间原足迹发生变化，请重新导入。")
+        }
+        try confirmSourceIdle()
+        try Self.writeHandoff(proof, in: store)
+    }
+
+    static func prepareArchivedHandoff(_ store: LibraryStore, currentSource: RhythmFootprints?) throws {
+        _ = try seedArchivedTrain(in: store, currentSource: currentSource)
+        let library = try store.read()
+        let source = try archivedSource(library)
+        var proof = try verifyHandoff(library, in: store, source: source, evidence: "verified-import")
+        proof["sourcePath"] = NSNull()
+        if let currentSource {
+            guard try currentSource.read().fingerprint == source.fingerprint else {
+                throw LibraryError("原足迹资料在归档后有变动，请从原资料重导。")
+            }
+            for photo in source.photos { _ = try currentSource.readPhoto(photo) }
+        }
+        try writeHandoff(proof, in: store)
+    }
+
+    static func seedArchivedTrain(in store: LibraryStore, currentSource: RhythmFootprints?) throws -> String {
+        var library = try store.read()
+        let source = try archivedSource(library)
+        if let currentSource {
+            guard try currentSource.read().fingerprint == source.fingerprint else {
+                throw LibraryError("原足迹资料在归档后有变动，请从原资料重导。")
+            }
+            for photo in source.photos { _ = try currentSource.readPhoto(photo) }
+        }
+        _ = try verifiedRecords(library, in: store, source: source)
+        let train = try TrainTransfer.importTrain(source.meta["train"], into: &library)
+        if train.changed {
+            guard let revision = library["revision"] as? Int else { throw LibraryError("资料版本无效。") }
+            _ = try store.commit(library, revision: revision)
+        }
+        return train.status
+    }
+
+    private static func archivedSource(_ library: JSON) throws -> Source {
+        guard let imports = library["imports"] as? JSON, let archive = imports[archiveKey] as? JSON,
+              archive["format"] as? String == archiveFormat, let rows = archive["rows"] as? [JSON],
+              let fingerprint = archive["fingerprint"] as? String,
+              LibraryStore.hash(try LibraryStore.jsonData(rows)) == fingerprint else {
+            throw LibraryError("搞行程中的旧足迹归档摘要无效或资料不存在，请从原资料重新导入。")
+        }
+        var source = Source()
+        var identities = Set<String>()
+        for row in rows {
+            guard let kind = row["kind"] as? String, let id = row["id"] as? String,
+                  let payload = row["payload"] as? String, let bytes = Data(base64Encoded: payload),
+                  identities.insert(kind + ":" + id).inserted else {
+                throw LibraryError("搞行程中的旧足迹归档记录无效。")
+            }
+            try source.append(kind: kind, id: id, bytes: bytes)
+        }
+        guard !source.meta.isEmpty else { throw LibraryError("搞行程中的旧足迹归档缺少元数据。") }
+        source.fingerprint = fingerprint
+        return source
+    }
+
+    private static func writeHandoff(_ proof: JSON, in store: LibraryStore) throws {
+        try LibraryStore.jsonData(proof).write(to: store.directory.appendingPathComponent(handoffFilename), options: .atomic)
+    }
+
+    private static func verifyHandoff(_ library: JSON, in store: LibraryStore, source: Source, evidence: String) throws -> JSON {
+        let observed = try verifiedRecords(library, in: store, source: source)
+        let train = try TrainTransfer.proof(source.meta["train"], in: library)
+        return ["schemaVersion": 2, "platform": "mac", "sourceEvidence": evidence,
+                "source": archiveFormat, "sourceFormat": archiveFormat, "fingerprint": source.fingerprint,
+                "footprintFingerprint": try handoffFingerprint(source.rows), "visitIds": observed.ids,
+                "assets": observed.assets, "train": train]
+    }
+
+    private static func verifiedRecords(_ library: JSON, in store: LibraryStore, source: Source) throws -> (ids: [String], assets: [JSON]) {
         let imports = library["imports"] as? JSON
         let archive = imports?[Self.archiveKey] as? JSON
         guard archive?["format"] as? String == Self.archiveFormat,
@@ -140,19 +236,14 @@ struct RhythmFootprints {
             _ = try store.readableAttachment(asset)
             return asset
         }
-        guard try read().fingerprint == source.fingerprint else {
-            throw LibraryError("校验期间原足迹发生变化，请重新导入。")
-        }
-        let proof: JSON = ["schemaVersion": 1, "source": Self.archiveFormat, "fingerprint": source.fingerprint,
-                           "footprintFingerprint": try Self.handoffFingerprint(source.rows), "visitIds": ids, "assets": assets]
-        try LibraryStore.jsonData(proof).write(to: store.directory.appendingPathComponent("footprints-mac-handoff.json"), options: .atomic)
+        return (ids, assets)
     }
 
     private static func handoffFingerprint(_ rows: [JSON]) throws -> String {
         let projected = try rows.map { row -> JSON in
             guard row["kind"] as? String == "meta", let payload = row["payload"] as? String,
                   let data = Data(base64Encoded: payload), var meta = try JSONSerialization.jsonObject(with: data) as? JSON else { return row }
-            // The old train game keeps its own playable progress during the transition.
+            // This legacy checksum covers footprints. The receipt also verifies the train separately.
             meta.removeValue(forKey: "train")
             meta.removeValue(forKey: "modifiedAt")
             var value = row
@@ -215,21 +306,7 @@ struct RhythmFootprints {
             let kind = String(cString: kindText)
             let id = String(cString: idText)
             let bytes = Data(bytes: payload, count: count)
-            guard !id.isEmpty, id.count < 200, let json = try JSONSerialization.jsonObject(with: bytes) as? JSON,
-                  kind == "meta" || json["id"] as? String == id else { throw LibraryError("原足迹记录的标识或格式无效。") }
-            source.rows.append(["kind": kind, "id": id, "payload": bytes.base64EncodedString()])
-            switch kind {
-            case "visit": source.visits.append(json)
-            case "trip": source.trips.append(json)
-            case "city": source.cities.append(json)
-            case "photo": source.photos.append(json)
-            case "meta":
-                guard id == "main", source.meta.isEmpty, json["schema"] as? Int == 1 else {
-                    throw LibraryError("原足迹数据库元数据无效或版本不兼容。")
-                }
-                source.meta = json
-            default: throw LibraryError("原足迹数据库包含当前版本无法识别的记录。")
-            }
+            try source.append(kind: kind, id: id, bytes: bytes)
             rowStatus = sqlite3_step(query)
         }
         guard rowStatus == SQLITE_DONE, !source.meta.isEmpty else {
@@ -325,13 +402,31 @@ struct RhythmFootprints {
         var rows: [JSON] = []
         var fingerprint = ""
 
+        mutating func append(kind: String, id: String, bytes: Data) throws {
+            guard !id.isEmpty, id.count < 200, let json = try JSONSerialization.jsonObject(with: bytes) as? JSON,
+                  kind == "meta" || json["id"] as? String == id else { throw LibraryError("原足迹记录的标识或格式无效。") }
+            switch kind {
+            case "visit": visits.append(json)
+            case "trip": trips.append(json)
+            case "city": cities.append(json)
+            case "photo": photos.append(json)
+            case "meta":
+                guard id == "main", meta.isEmpty, json["schema"] as? Int == 1 else {
+                    throw LibraryError("原足迹数据库元数据无效或版本不兼容。")
+                }
+                meta = json
+            default: throw LibraryError("原足迹数据库包含当前版本无法识别的记录。")
+            }
+            rows.append(["kind": kind, "id": id, "payload": bytes.base64EncodedString()])
+        }
+
         func places(geography: URL?) throws -> [String: JSON] {
             var index = try RhythmFootprints.index(cities)
             var required = Set(visits.compactMap { $0["cityID"] as? String })
             if let resident = meta["residentCityID"] as? String { required.insert(resident) }
             let missing = required.subtracting(index.keys)
             if !missing.isEmpty {
-                guard let geography else { throw LibraryError("还需搞节奏原安装中的 Geography.json 才能解析内置城市。") }
+                guard let geography else { throw LibraryError("搞行程缺少离线地理资料。") }
                 _ = try LibraryStore.requireFile(geography, limit: 64 * 1024 * 1024)
                 guard let catalog = try JSONSerialization.jsonObject(with: Data(contentsOf: geography)) as? JSON,
                       let cities = catalog["cities"] as? [JSON], let countries = catalog["countries"] as? [JSON] else {
@@ -344,7 +439,7 @@ struct RhythmFootprints {
                     index[id] = city
                 }
             }
-            guard required.isSubset(of: index.keys) else { throw LibraryError("原足迹的部分地点无法解析，请保留原应用并核对地点资源。") }
+            guard required.isSubset(of: index.keys) else { throw LibraryError("原足迹的部分地点无法解析，请核对资料目录及地点记录。") }
             return index
         }
     }

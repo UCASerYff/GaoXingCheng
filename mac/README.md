@@ -1,4 +1,4 @@
-# 搞行程 macOS
+# 搞行程 macOS V1.03
 
 支持 Apple Silicon 与 macOS 14 及以上。正式入口为 `/Applications/搞行程.app`，应用标识为 `com.gaoseries.GaoXingCheng`。资料目录为 `~/Library/Application Support/GaoSeries/GaoXingCheng/`，内含 `library.json` 与按 SHA-256 去重的 `attachments/`。菜单栏和 Dock 可重开已关闭的主窗口。通过菜单栏退出时，程序先等待资料操作完成。若表单尚未提交，窗口会重新打开。
 
@@ -13,11 +13,11 @@ bash mac/build.sh
 bash mac/install.sh --no-launch
 ```
 
-`--verify-only` 编译 ARM64 应用和隔离测试，在临时目录运行 SQLite 迁移。测试先用缺失照片触发失败，修复后重试，再关库重开，核对原 SQLite ID、关联行程、照片 SHA-256 和 JPEG 解码。重复导入须保持相同修订号。测试还核对旧链接、原资料留存和交接凭据。正式签名使用已有 Apple Development 身份和团队 `5G96498KGJ`，需要签名证书对应的私钥。正式 DMG 和同名 SHA-256 在项目 `Release/` 下。签名校验包含应用标识、团队和旧足迹共享组。安装前完全退出搞行程。安装器先核对包和现用主资料摘要，安装后核对 LaunchServices 与 Spotlight 的正式入口。
+`--verify-only` 编译 ARM64 应用、足迹小组件和隔离测试。合成旧库验收到访原 ID、日期、行程关联、照片修复重试与重开、原在途列车状态与一次性结算、重复导入、来源冲突及 1.02 归档补种。组件测试生成离线地图，核对统计、重复写入和中国与世界地图的点击地址。正式签名使用已有 Apple Development 身份和团队 `5G96498KGJ`，需要对应私钥。签名核对主应用、嵌入组件、团队及新旧共享组。正式 DMG 和同名 SHA-256 在项目 `Release/` 下。安装前完全退出搞行程。安装器先校验现用主资料，安装后核对 LaunchServices 与 Spotlight。
 
 在 ARM64 GitHub Actions 或本机运行验证时，可设 `GAO_MAC_VALIDATION_ARTIFACT_DIR` 为验证输出路径。脚本在本地签名检查后输出带 `VALIDATION` 的 ZIP 和同名校验文件。该候选使用 ad-hoc 签名，用于本地或 CI 验证。验证包不携带接入旧足迹共享组的正式签名。只有正式构建流程才生成 `Release/` 下的签名 DMG。
 
-`--verify-only` 还会用单独的临时应用运行实际 WKWebView 验证。它通过本机界面录入订单文字和 .ics 文件，校对后合入行程。它检查原生确认的接受、取消和关闭，确认收件箱删除与保留路径，验证跨时区及午夜提示、改签平移、行前清单、默认分享字段和旧足迹附件重新读取。验证程序只接受隔离资料和合成旧库，输出的验证 ZIP 使用独立编译的正常应用程序。
+`--verify-only` 另以临时应用运行实际 WKWebView 验证。覆盖订单及 .ics 导入、原生确认、行程更新、旧附件读取、列车正常桥调用与深链重开。测试程序只接受隔离资料和合成旧库，验证 ZIP 使用正常应用程序。
 
 ## 收件箱与 AI 导入
 
@@ -33,26 +33,28 @@ bash mac/install.sh --no-launch
 
 ```bash
 qa=$(mktemp -d "${TMPDIR:-/private/tmp}/gaoxingcheng-acceptance.XXXXXXXX")
-xcrun swiftc -parse-as-library mac/LibraryStore.swift mac/RhythmFootprints.swift mac/ModelTest.swift -lsqlite3 -o "$qa/ModelTest"
+xcrun swiftc -swift-version 5 -parse-as-library mac/LibraryStore.swift mac/RhythmFootprints.swift \
+    mac/Train/TrainData.swift mac/Train/TrainEngine.swift mac/Train/TravelTrainSnapshot.swift \
+    mac/ModelTest.swift -lsqlite3 -o "$qa/ModelTest"
 "$qa/ModelTest" --prepare "$qa/source"
 open -a '/Applications/搞行程.app' --args --data-dir "$qa/data" --legacy-dir "$qa/source/legacy"
 ```
 
 1. 新建一个跨时区出差行程，增加车票、酒店、会场和预约编号，勾选清单。从检索进入相应事项，核对行程当地、行程默认和本机时区显示。加入本机 PDF，断网后打开附件和行程卡，并手动保存分享文件。
 2. 打开「足迹」，导入合成旧库。应看到四条足迹和相应年月日精度，统计图包含有年份的三条足迹。将原照片所在足迹关联到新行程，关窗重开后，从该足迹打开原 JPEG 再导入一次。仍为四条记录，关联保持。终端分别运行 `open 'gaoxingcheng://footprints/map?scope=china'` 和 `open 'gaoxingcheng://footprints/map?scope=world'`，同一窗口应分别打开中国和世界足迹地图。
-3. 关窗后用菜单栏及 Dock 重开。确认只有一份窗口。编辑期间发出退出命令，保存后再次退出。直接打开同一隔离资料目录，复查行前清单、附件和足迹关联。
+3. 用工具栏的「旅行列车」、菜单栏入口和 `open 'gaoxingcheng://footprints/train'` 打开同一列车窗口。验证 3D 列车、车辆建造与升级、车厢排序和内部、地图进度、照片以及连续观光。关闭后重开，核对已保存车厢、路线和物资。另用未导入旧资料的独立目录添加两个带坐标的足迹，验证发车并从同一窗口在途重开。
 4. 核对 Finder、Dock 和菜单栏图标，以及唯一正式入口。结束验收后完全退出应用，核对 `$qa` 为本轮临时目录，再清理它。
 
-## 足迹交接
+## 足迹、列车与小组件交接
 
-先装搞行程，完全退出搞节奏，再在搞行程足迹页导入。正式签名的应用读取搞节奏活跃 App Group 中的 `Integration/Modules/Footprints/footprints.sqlite`、照片和旧安装包里的离线城市资料。若系统共享组权限暂不可用，可在文件选择器中选择已有的足迹源目录。原安装供复用内置城市目录，源库含内置城市时应保留它。导入通过 SQLite 只读事务和复制后的附件校验提交，原库继续在搞节奏原路径。新库保留原始 SQLite 逻辑行、时间精度、原旅行、未关联照片及旅行列车进度。新足迹页提供地图、统计和关联行程，过渡期间的可玩旅行列车仍在搞节奏。
+先装搞行程，完全退出搞节奏，再在搞行程足迹页导入。正式签名的应用能读取旧活跃 App Group 的 `Integration/Modules/Footprints/footprints.sqlite` 和同级照片。也可以手动选择包含 SQLite 与照片的旧目录。内置城市由搞行程随包的 `Geography.json` 解析，出处、许可证和摘要在同级 `Geography-LICENSE.txt` 与 `DatasetManifest.json`。原库和原件留在旧路径，导入保存原始行、日期精度、旅行、未关联照片和列车存档。完成过 1.02 导入的资料可由已核验的归档补种列车。若旧端与新端均有进度，导入报告冲突并保留两份资料。
 
 旧 App Group 使用 Team ID 前缀，macOS 通过签名团队和权限声明识别该组，无需为这个标识单独创建 provisioning profile。macOS 15 及以后保护共享容器，沿用系列 Apple Development 签名的实际授权与可能的系统提示需要在原 Mac 核对。 [Apple 的 App Group 容器说明](https://developer.apple.com/documentation/xcode/accessing-app-group-containers)
 
-确认签名安装、真实历史回查和合成测试后，完全退出两款应用，再从终端执行生成交接凭据的命令。此命令将当前原足迹和搞行程中的历史及附件重新比对，成功才在搞行程资料目录写入 `footprints-mac-handoff.json`。
+确认签名安装、真实历史回查和合成测试后，完全退出两款应用，再从终端执行生成交接凭据的命令。它核对旧 App Group 的当前 SQLite、两侧到访与照片、列车及源绝对路径，成功后原子写入 `footprints-mac-handoff-v2.json`。已有 v1 文件保留。仅用 1.02 归档复验时可在后面加 `--from-verified-import`，该凭据标为 `verified-import`，源路径记为空。退役验收使用来源为 `sqlite` 的 v2 凭据。实际清理前，旧端仍需独立锁定并核对自己的当前旧库。
 
 ```bash
 '/Applications/搞行程.app/Contents/MacOS/GaoXingCheng' --prepare-rhythm-handoff
 ```
 
-随后测试搞节奏的 V4.14 构建 16。先升级搞节奏的用户会继续用原足迹入口，直到交接校验通过。先安装搞行程的用户在交接前可在任一应用查看历史。过渡版旧 WidgetKit 点击经过搞节奏，凭据通过时打开搞行程足迹，缺失或失效时打开搞节奏原足迹。列车和阅读导出继续由过渡版搞节奏提供。实机确认两种升级顺序、旧别名链接、现存小组件及游戏进度后，再单独验证物理移出旧小组件及旅行列车迁移。
+旧端退役应在两端回查通过之后进行。用原签名 Mac 的临时 macOS 用户账号验证新组件的真实共享组，使用默认资料路径启动应用，添加带坐标的足迹。运行 `pluginkit -m -A -i com.gaoseries.GaoXingCheng.footprints.widgets` 核对插件识别，在桌面添加搞行程「点亮地图」，点卡片确认打开当时的中国或世界地图。隔离 `--data-dir` 模式的离线组件测试使用临时目录。旧端安装者另核对其原足迹 Widget 已退役，并检查原来其他组件仍可用。

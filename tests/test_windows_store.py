@@ -86,12 +86,14 @@ class LibraryTests(unittest.TestCase):
         edited = self.library.write(first, first["revision"])
         second, result = self.library.import_legacy()
         self.assertEqual(second, edited)
-        self.assertEqual(result, {"added": 0, "total": 4, "transferred": True})
+        self.assertEqual(result, {"added": 0, "total": 4, "transferred": True, "trainStatus": "imported"})
         payload = json.loads(self.library.path.read_text(encoding="utf-8"))
         receipt = json.loads(self.library.receipt.read_text(encoding="utf-8"))
         self.assertEqual(receipt["fingerprint"], payload["imports"]["rhythmWindows"]["fingerprint"])
         self.assertEqual(len(receipt["assets"]), 2)
         self.assertEqual(len(receipt["visitIds"]), 4)
+        self.assertEqual(receipt["schemaVersion"], 2)
+        self.assertTrue(self.library.verify_legacy_handoff())
         self.assertEqual(fixture.source.read_bytes(), original)
 
         second["footprints"][0]["notes"] = "source edit attempt"

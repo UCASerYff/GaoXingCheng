@@ -53,6 +53,27 @@ def verify_legacy_source(source: Path, import_record: dict) -> bool:
         return False
 
 
+def archived_train(record: dict):
+    """Recover train data from verified 1.02 evidence, without opening the original library."""
+    try:
+        rows = record["rows"]
+        canonical = json.dumps(sorted(rows, key=lambda row: (row["kind"], row["id"])),
+                               ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        if hashlib.sha256(canonical).hexdigest() != record["fingerprint"]:
+            raise ValueError("archive fingerprint")
+        metadata, = [row for row in rows if (row["kind"], row["id"]) == ("meta", "main")]
+        meta = _json_object(base64.b64decode(metadata["payloadBase64"], validate=True), "meta", "main")
+        if type(meta.get("schema")) is not int or meta["schema"] != 1 or (
+                json.dumps(meta, sort_keys=True, ensure_ascii=True, allow_nan=False) !=
+                json.dumps(record["meta"], sort_keys=True, ensure_ascii=True, allow_nan=False)):
+            raise ValueError("archive metadata")
+        if "train" in meta and not isinstance(meta["train"], dict):
+            raise ValueError("archive train state")
+        return meta.get("train")
+    except (KeyError, ValueError, TypeError, AttributeError, RecursionError) as error:
+        raise LegacyImportError("历史归档未通过列车存档校验。可以重新选取旧库导入。") from error
+
+
 def load_legacy(source: Path, add_photo: PhotoPublisher) -> tuple[dict, list[dict]]:
     """Load a verified snapshot and publish its indexed attachments by content hash."""
     record, visits, photo_files, journal = _read_source(source)

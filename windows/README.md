@@ -1,15 +1,15 @@
 # 搞行程 Windows
 
-面向 Windows 10/11 x64。现用构建 V1.01+2，待验收的 V1.02+3 安装包名为 `GaoXingCheng-Windows-1.02-build3-x64.msi`。Windows 使用当前用户的 MSI 安装，需已安装 Microsoft Edge WebView2 Runtime。程序和 MSI 未做 Authenticode 签名。
+面向 Windows 10/11 x64。V1.03+4 的包名为 `GaoXingCheng-Windows-1.03-build4-x64.msi`。Windows 使用当前用户的 MSI 安装，需已安装 Microsoft Edge WebView2 Runtime。程序和 MSI 的 Authenticode 状态为未签名。
 
-核对同名 SHA-256 后运行已通过正式发布的 MSI。首次常规安装默认使用 `%LOCALAPPDATA%\GaoXingCheng`。以下命令以现用版为例，已有 D 盘搞系列布局的工作站可在正式升级时替换为同平台对应的新包。
+核对同名 SHA-256 后运行已通过正式发布的 MSI。首次常规安装默认使用 `%LOCALAPPDATA%\GaoXingCheng`。采用 D 盘布局时可用以下命令。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\windows\dist\GaoXingCheng-Windows-1.01-build2-x64.msi
-msiexec.exe /i .\windows\dist\GaoXingCheng-Windows-1.01-build2-x64.msi INSTALLFOLDER=D:\GaoSeries\GaoXingCheng
+Get-FileHash -Algorithm SHA256 -LiteralPath .\windows\dist\GaoXingCheng-Windows-1.03-build4-x64.msi
+msiexec.exe /i .\windows\dist\GaoXingCheng-Windows-1.03-build4-x64.msi INSTALLFOLDER=D:\GaoSeries\GaoXingCheng
 ```
 
-安装会建立桌面和开始菜单入口并注册 `gaoxingcheng://footprints`。应用关闭窗口后留驻托盘，点击图标恢复窗口，从托盘菜单选择「退出搞行程」彻底退出。升级前先退出，再运行新版 MSI。升级与卸载保留 `%APPDATA%\GaoSeries\GaoXingCheng`。
+安装会建立桌面和开始菜单入口并注册 `gaoxingcheng://footprints`。应用关闭窗口后留驻托盘。托盘菜单可打开主窗、旅行列车或点亮地图小组件，也可彻底退出。升级前先退出，再运行新版 MSI。升级与卸载保留 `%APPDATA%\GaoSeries\GaoXingCheng`。
 
 系列工作站把本版 `assets\app.ico` 放到 `D:\GaoSeries\ShortcutIcons\GaoXingCheng.ico` 后，可运行 `windows\bind-local-shortcuts.ps1`，使桌面和开始菜单入口使用系列图标目录。
 
@@ -28,7 +28,7 @@ pwsh -File .\windows\build.ps1
 
 ```powershell
 node .\tests\windows-installed.mjs D:\GaoSeries\GaoXingCheng\GaoXingCheng.exe
-python -B .\windows\verify-package.py .\windows\dist\GaoXingCheng-Windows-1.01-build2-x64.msi D:\GaoSeries\GaoXingCheng\GaoXingCheng.exe
+python -B .\windows\verify-package.py .\windows\dist\GaoXingCheng-Windows-1.03-build4-x64.msi D:\GaoSeries\GaoXingCheng\GaoXingCheng.exe
 pwsh -File .\windows\verify-shortcuts.ps1
 ```
 

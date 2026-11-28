@@ -15,10 +15,11 @@ import tempfile
 from threading import RLock
 
 import legacy
+import travel_train
 
 
 SCHEMA = 1
-HANDOFF_NAME = "footprints-windows-handoff.json"
+HANDOFF_NAME = "footprints-windows-handoff-v2.json"
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 ZONE = re.compile(r"[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*\Z")
@@ -221,7 +222,7 @@ class Library:
     @staticmethod
     def public(data):
         return {
-            **data,
+            **{key: value for key, value in data.items() if key not in ("travelTrain", "travelTrainMigration")},
             "imports": {
                 key: {field: record[field] for field in ("fingerprint", "counts") if field in record}
                 for key, record in data["imports"].items() if isinstance(record, dict)
@@ -310,10 +311,52 @@ class Library:
                 if staged is not None:
                     staged.unlink(missing_ok=True)
 
-    def import_legacy(self):
+    def train(self, action=None, payload=None):
+        with self.lock:
+            data = self._load()
+            saved_train = deepcopy(data.get("travelTrain"))
+            saved_migration = deepcopy(data.get("travelTrainMigration"))
+            archived = data["imports"].get("rhythmWindows")
+            if saved_migration is None and archived is not None:
+                train = legacy.archived_train(archived)
+                status = travel_train.import_legacy(data, {"meta": {"train": train} if train is not None else {}})
+                archive_proof = self._archive_proof(data, archived, train, status)
+            else:
+                archive_proof = None
+            if action is not None:
+                travel_train.apply(data, action, payload)
+            if data.get("travelTrain") != saved_train or data.get("travelTrainMigration") != saved_migration:
+                # Planner drafts retain the latest native train state even when their revision is unchanged.
+                _write_json(self.path, data)
+            if archive_proof and self._load() == data:
+                _write_json(self.receipt, archive_proof)
+            return travel_train.view(data)
+
+    def _archive_proof(self, data, record, source_train, status):
+        if status == "conflict":
+            self.receipt.unlink(missing_ok=True)
+            return None
+        visit_ids = ["rhythm:" + row["id"].lower() for row in record["rows"] if row["kind"] == "visit"]
+        saved = {row["id"] for row in data["footprints"] if row.get("legacy")}
+        _require(saved.issuperset(visit_ids), "接收端缺少已导入的历史足迹。")
+        for asset in record["assets"].values():
+            self.attachment_path(asset)
+        return self._handoff_proof(record, visit_ids, "verified-import", source_train, data["travelTrainMigration"], "seeded")
+
+    @staticmethod
+    def _handoff_proof(record, visit_ids, evidence, source_train, migration, outcome):
+        source_hash = None if source_train is None else migration["sourceTrainFingerprint"]
+        return {"schemaVersion": 2, "platform": "windows", "sourceEvidence": evidence,
+                "source": record["source"], "fingerprint": record["fingerprint"],
+                "visitIds": visit_ids, "assets": list(record["assets"].values()),
+                "train": {"sourceSHA256": source_hash, "receiverBaselineSHA256": migration["receiverTrainBaselineFingerprint"],
+                          "archiveVerified": True, "available": True,
+                          "outcome": "no-source-train" if source_hash is None else outcome}}
+
+    def import_legacy(self, source=None):
         with self.lock:
             current = self._load()
-            record, incoming = legacy.load_legacy(self.legacy_source, self.add_attachment)
+            record, incoming = legacy.load_legacy(source or self.legacy_source, self.add_attachment)
             updated = deepcopy(current)
             present = {visit["id"]: visit for visit in updated["footprints"]}
             if any(row["id"] in present and not present[row["id"]].get("legacy") for row in incoming):
@@ -327,6 +370,8 @@ class Library:
                 else:
                     updated["footprints"].append(row)
                     added += 1
+            prior_source = updated.get("travelTrainMigration", {}).get("sourceTrainFingerprint")
+            train_status = travel_train.import_legacy(updated, record)
             updated["imports"]["rhythmWindows"] = record
             _validate(updated)
             if current != updated:
@@ -337,16 +382,70 @@ class Library:
             _require(persisted == updated, "足迹迁移结果复核失败，请重试。")
             for entry in record["assets"].values():
                 self.attachment_path(entry)
-            proof = {"schemaVersion": 1, "source": record["source"], "fingerprint": record["fingerprint"],
-                     "visitIds": [row["id"] for row in incoming], "assets": list(record["assets"].values())}
-            _write_json(self.receipt, proof)
-            return self.public(persisted), {"added": added, "total": len(incoming), "transferred": True}
+            migration = persisted["travelTrainMigration"]
+            if train_status in ("imported", "empty"):
+                _require(legacy.verify_legacy_source(Path(record["source"]), record), "搞节奏资料在核对期间有变化，请重试。")
+                train = legacy.archived_train(record)
+                outcome = "retained" if prior_source == migration["sourceTrainFingerprint"] else "seeded"
+                proof = self._handoff_proof(record, [row["id"] for row in incoming], "sqlite", train, migration, outcome)
+                _write_json(self.receipt, proof)
+            else:
+                self.receipt.unlink(missing_ok=True)
+            return self.public(persisted), {"added": added, "total": len(incoming), "transferred": True,
+                                            "trainStatus": train_status}
 
     def legacy_transferred(self):
         with self.lock:
             try:
                 current = self._load()
                 proof = _decode(self.receipt)
-                return proof.get("fingerprint") == current["imports"]["rhythmWindows"]["fingerprint"]
+                source_train = current["imports"]["rhythmWindows"]["meta"].get("train")
+                return (proof.get("schemaVersion") == 2 and proof.get("fingerprint") == current["imports"]["rhythmWindows"]["fingerprint"]
+                        and proof["train"]["sourceSHA256"] == (None if source_train is None else current["travelTrainMigration"]["sourceTrainFingerprint"])
+                        and current["travelTrainMigration"]["status"] in ("imported", "empty"))
             except (KeyError, OSError, TypeError, ValueError, AttributeError):
                 return False
+
+    def verify_legacy_handoff(self):
+        """Read-only preflight. The caller must keep both applications stopped during retirement."""
+        with self.lock:
+            if not self.path.is_file() or self.path.is_symlink() or self.receipt.is_symlink():
+                raise LibraryError("找不到已落盘的搞行程资料或足迹交接回执。")
+            try:
+                data = self._load()
+                proof = _decode(self.receipt)
+                _require(proof.get("sourceEvidence") == "sqlite", "归档恢复回执不可用于校验当前旧库。")
+                archived = data["imports"]["rhythmWindows"]
+                migration = data["travelTrainMigration"]
+                source = Path(archived["source"])
+                selected = self.legacy_source
+                expected = (selected / legacy.DATABASE_NAME if selected.is_dir() else selected).resolve(strict=True)
+                _require(source == expected and proof["source"] == archived["source"], "交接回执与当前旧库路径不一致。")
+
+                def verify_asset(path, name, size, sha256):
+                    attachment = {"name": name, "size": size, "sha256": sha256}
+                    self.attachment_path(attachment)
+                    return attachment
+
+                record, visits = legacy.load_legacy(expected, verify_asset)
+                _require(record == archived, "接收端归档与现有旧库或照片不一致。")
+                seed = {}
+                travel_train.import_legacy(seed, record)
+                template = seed["travelTrainMigration"]
+                _require(migration == template, "旧列车存档尚未进入可回查的接收基线。")
+                travel_train.validate(data["travelTrain"])
+                train = legacy.archived_train(record)
+                outcome = proof["train"]["outcome"]
+                _require(outcome in (("no-source-train",) if train is None else ("seeded", "retained")),
+                         "旅行列车迁入状态无效。")
+                expected_proof = self._handoff_proof(record, [row["id"] for row in visits], "sqlite", train, template, outcome)
+                _require(proof == expected_proof, "足迹或列车交接回执不完整。")
+                by_id = {row["id"]: row for row in data["footprints"]}
+                for row in visits:
+                    saved = {key: value for key, value in by_id[row["id"]].items() if key not in ASSOCIATION}
+                    original = {key: value for key, value in row.items() if key not in ASSOCIATION}
+                    _require(saved == original, "已保存的历史足迹与旧记录不一致。")
+                _require(legacy.verify_legacy_source(expected, archived), "旧足迹库或照片在核对期间有变化。")
+                return True
+            except (KeyError, OSError, TypeError, AttributeError) as failure:
+                raise LibraryError("无法核对已保存的足迹交接资料。") from failure

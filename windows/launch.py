@@ -9,41 +9,55 @@ import hashlib
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
-import re
 import shutil
 import sys
 import tempfile
 import time
-from urllib.parse import urlsplit
-import winreg
+from urllib.parse import parse_qs, urlsplit
 
 import legacy
 import native
 from import_ai import AIImport, ImportFailure
 from photo_preview import PhotoPreviewError, preview_photo
 from store import Library, LibraryError
+from widgets import FootprintWidget
 
 
-LEGACY_ROUTE = "gaojiezou://footprints"
-ENTRY_ROUTE = "gaoxingcheng://footprints"
+ROUTES = ("show", "footprints", "footprints-world", "footprints-china", "train")
+PAGE_SCRIPTS = {
+    "footprints": "window.gaoRoute?.('footprints')",
+    "footprints-world": "window.gaoRoute?.('footprints', null, null, 'map', 'world')",
+    "footprints-china": "window.gaoRoute?.('footprints', null, null, 'map', 'china')",
+    "train": "setTimeout(() => window.gaoRoute?.('train'), 0)",
+}
 SAFE_PREVIEW = {".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".md", ".png", ".jpg",
                 ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".tif", ".tiff", ".mp4", ".mov"}
 IN_APP_PHOTOS = {".heic", ".heif", ".png"}
+TRAIN_ART = {"materials": "WorldMaterialsV357.webp", "meadow": "EstateMeadowV352.webp", "foliage": "FoliageV357.webp"}
 
 
 def error(message: str):
     c.windll.user32.MessageBoxW(None, message, native.APP_NAME, 0x10)
 
 
-def legacy_route_available() -> bool:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\gaojiezou\shell\open\command") as key:
-            command = winreg.QueryValueEx(key, "")[0]
-        match = re.fullmatch(r'"([^"]+)"\s+"%1"', command, re.I)
-        target = Path(match[1]) if match else None
-        return bool(target and target.name.lower() == "gaojiezou.exe" and target.is_file())
-    except (OSError, TypeError):
-        return False
+def route_command(raw: str | None) -> str | None:
+    if raw is None:
+        return "show"
+    parsed = urlsplit(raw)
+    if parsed.scheme != "gaoxingcheng" or parsed.netloc != "footprints" or parsed.fragment:
+        return None
+    path = parsed.path.rstrip("/")
+    if not path and not parsed.query:
+        return "footprints"
+    if path == "/train" and not parsed.query:
+        return "train"
+    if path == "/map":
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if query in ({}, {"scope": ["world"]}):
+            return "footprints-world"
+        if query == {"scope": ["china"]}:
+            return "footprints-china"
+    return None
 
 
 class Bridge:
@@ -64,10 +78,21 @@ class Bridge:
                 return {"ok": True, "value": {
                     "library": self.library.read(), "version": self.version, "build": self.build,
                     "legacyAvailable": legacy.source_available(self.library.legacy_source),
-                    "legacyRoute": legacy_route_available(), "legacyTransferred": self.library.legacy_transferred(),
+                    "legacyPicker": True, "chooseLegacyFile": True, "desktopWidget": True,
+                    "legacyTransferred": self.library.legacy_transferred(),
                 }}
             if method == "write":
                 result = {"library": self.library.write(args["library"], args["expectedRevision"])}
+            elif method == "loadTrain":
+                result = self.library.train()
+            elif method == "changeTrain":
+                result = self.library.train(args["action"], args.get("payload", {}))
+            elif method == "loadTrainArt":
+                result = {key: "data:image/webp;base64," + base64.b64encode((self.train_art / name).read_bytes()).decode("ascii")
+                          for key, name in TRAIN_ART.items()}
+            elif method == "showFootprintWidget":
+                self.widget.show()
+                result = {}
             elif method == "aiStatus":
                 result = self.ai.status()
             elif method == "aiConfigure":
@@ -89,14 +114,16 @@ class Bridge:
                 result = self._open_attachment(args["attachment"])
             elif method == "share":
                 result = self._share(args)
-            elif method == "importLegacy":
-                library, summary = self.library.import_legacy()
+            elif method in ("importLegacy", "pickLegacy"):
+                source = None
+                if method == "pickLegacy" or not legacy.source_available(self.library.legacy_source):
+                    selection = self.window.create_file_dialog(self.webview.FileDialog.OPEN,
+                                                               allow_multiple=False, file_types=("SQLite (*.sqlite)",))
+                    if not selection:
+                        return {"ok": True, "value": {"library": self.library.read(), "importResult": {"cancelled": True}}}
+                    source = Path(selection[0])
+                library, summary = self.library.import_legacy(source)
                 result = {"library": library, "importResult": summary}
-            elif method == "openLegacy":
-                if not legacy_route_available():
-                    raise LibraryError("找不到搞节奏的足迹入口。")
-                os.startfile(LEGACY_ROUTE)
-                result = {}
             elif method == "openURL":
                 url = urlsplit(args["url"])
                 if url.scheme != "https" or url.netloc != "maps.apple.com" or url.path != "/" or not url.query.startswith("ll="):
@@ -148,24 +175,30 @@ class Bridge:
 
 
 class Desktop:
-    def __init__(self, webview, entry, icon, version, instance, bridge, footprints):
+    def __init__(self, webview, entry, icon, version, instance, bridge, command):
         self.commands = SimpleQueue()
         self.stopping = False
         self.waiting_for_save = 0
         self.hwnd = None
         self.icons = native.WindowIcons(icon)
-        self.tray = native.Tray(instance.name, icon, self.show, self.request_exit)
+        self.widget = FootprintWidget(bridge.library, entry.with_name("footprint-atlas-data.js"), icon,
+                                      lambda scope: self.commands.put("footprints-" + scope))
+        bridge.widget = self.widget
+        bridge.train_art = entry.with_name("train-art")
+        self.tray = native.Tray(instance.name, icon, self.show, self.request_exit, self.widget.show,
+                                lambda: self.commands.put("train"))
         self.window = webview.create_window(f"{native.APP_NAME} V{version}", entry.as_uri(), js_api=bridge,
                                             width=1210, height=795, min_size=(660, 470),
                                             background_color="#fbfaf7", text_select=True)
         bridge.window = self.window
         self.window.events.closing += self.closing
         self.window.expose(self.flush_result)
-        if footprints:
-            self.commands.put("footprints")
+        if command != "show":
+            self.commands.put(command)
 
-    def show(self, footprints=False):
-        self.commands.put("footprints" if footprints else "show")
+    def show(self, code=0):
+        if 0 <= code < len(ROUTES):
+            self.commands.put(ROUTES[code])
 
     def request_exit(self):
         self.commands.put("exit")
@@ -216,13 +249,13 @@ class Desktop:
                 command = self.commands.get(timeout=0.4)
             except Empty:
                 continue
-            if command in ("show", "footprints"):
+            if command == "show" or command in PAGE_SCRIPTS:
                 self.window.show()
                 if native.is_iconic(self.hwnd):
                     native.show_window(self.hwnd, 9)
                 native.set_foreground(self.hwnd)
-                if command == "footprints" and self.window.events.loaded.wait(12):
-                    self.window.run_js("window.gaoRoute?.('footprints')")
+                if command in PAGE_SCRIPTS and self.window.events.loaded.wait(12):
+                    self.window.run_js(PAGE_SCRIPTS[command])
             elif command == "hide":
                 self.window.hide()
             elif command == "exit":
@@ -237,6 +270,7 @@ def main():
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--legacy-dir", type=Path)
     parser.add_argument("--version", action="store_true")
+    parser.add_argument("--verify-rhythm-handoff", action="store_true")
     args = parser.parse_args()
     resources = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
     version = (resources / "VERSION").read_text(encoding="ascii").strip()
@@ -246,15 +280,26 @@ def main():
         return 0
     if args.legacy_dir and not args.data_dir:
         parser.error("--legacy-dir requires --data-dir")
-    footprints = (args.route or "").rstrip("/").lower() == ENTRY_ROUTE
-    if args.route and not footprints:
+    command = route_command(args.route)
+    if command is None:
         parser.error("unrecognized route")
     directory = (args.data_dir or Path(os.environ["APPDATA"]) / "GaoSeries" / "GaoXingCheng").resolve()
     identity = hashlib.sha256(os.path.normcase(str(directory)).encode("utf-8")).hexdigest()[:24]
     instance = native.SingleInstance(identity)
     try:
+        if args.verify_rhythm_handoff:
+            if args.route:
+                parser.error("--verify-rhythm-handoff cannot open an application route")
+            if instance.existing:
+                return 2
+            try:
+                return 0 if Library(directory, args.legacy_dir).verify_legacy_handoff() else 1
+            except (ValueError, OSError, RecursionError) as failure:
+                if sys.stderr:
+                    print(str(failure), file=sys.stderr)
+                return 1
         if instance.existing:
-            return 0 if instance.activate(footprints) else 1
+            return 0 if instance.activate(ROUTES.index(command)) else 1
         native.set_process_identity()
         import webview
 
@@ -268,12 +313,13 @@ def main():
             temp = Path(temporary)
             bridge = Bridge(library, webview, version, build, temp / "open", isolated=args.data_dir is not None)
             bridge.temp.mkdir()
-            desktop = Desktop(webview, entry, icon, version, instance, bridge, footprints)
+            desktop = Desktop(webview, entry, icon, version, instance, bridge, command)
             try:
                 webview.start(desktop.run, gui="edgechromium", private_mode=True, storage_path=str(temp / "webview"))
             finally:
                 if desktop.tray.thread.ident is not None:
                     desktop.tray.close()
+                desktop.widget.close()
                 desktop.icons.close()
         return 0
     finally:

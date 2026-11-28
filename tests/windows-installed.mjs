@@ -320,7 +320,7 @@ try {
   await click('[data-action=import]');
   await text('#toast', '足迹照片缺失或无法读取');
   assert.equal(JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).footprints.length, 0);
-  await assert.rejects(readFile(join(data, 'footprints-windows-handoff.json')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(data, 'footprints-windows-handoff-v2.json')), { code: 'ENOENT' });
   await writeFile(originalPngPath, originalPng);
   await click('[data-action=import]');
   await text('#content', '4 条记录');
@@ -341,6 +341,49 @@ try {
     longitude: '-118.24', tripId: model.trips[0].id });
   await save();
   await text('#content', '5 条记录');
+
+  const openedTrain = start('gaoxingcheng://footprints/train');
+  assert.equal((await once(openedTrain, 'exit'))[0], 0);
+  await text('h1', '旅行列车');
+  await element('canvas[data-world-mode=train][data-world-ready=true]');
+  assert(await browser.evaluate('Number(document.querySelector("canvas[data-world-mode=train]").dataset.worldObjects) > 0'));
+  await text('.train-controls', '可用物资');
+  await text('.train-stations', '武汉市');
+  await click('[data-train-action=upgrade][data-value=sleeper]');
+  await retry(async () => (JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).travelTrain.carriageLevels.sleeper === 1),
+    'Carriage upgrade did not reach the local library.');
+  await click('[data-train-action=interior][data-value=sleeper]');
+  await element('#dialog canvas[data-world-mode=train-interior][data-world-ready=true]');
+  await click('#dialog [data-action=close-dialog]');
+  const picked = await browser.evaluate(`(() => {
+    const select = document.querySelector("#train-destination");
+    const other = [...select.options].find(option => option.value && option.value !== select.value);
+    select.value = other.value;
+    select.dispatchEvent(new Event("change", {bubbles:true}));
+    return other.value;
+  })()`);
+  await retry(() => browser.evaluate(`(() => { const launch = document.querySelector("[data-train-action=depart]");
+    return launch?.dataset.value === ${JSON.stringify(picked)} && !launch.disabled; })()`), 'The station was not selected.');
+  await click('[data-train-action=depart]');
+  await element('#train-progress');
+  const trainBeforeRestart = JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).travelTrain;
+  assert.equal(trainBeforeRestart.carriageLevels.garden, 2);
+  assert.equal(trainBeforeRestart.journey.completed, false);
+  if (evidencePath) {
+    await browser.evaluate('window.scrollTo(0, 0); document.querySelector("#toast").textContent = "";');
+    const capture = await browser.send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(resolve(evidencePath).replace(/\.png$/i, '-train.png'), Buffer.from(capture.data, 'base64'));
+  }
+  const mapLink = start('gaoxingcheng://footprints/map?scope=china');
+  assert.equal((await once(mapLink, 'exit'))[0], 0);
+  await text('h1', '足迹');
+  assert.equal(await browser.evaluate('document.querySelector("#map-scope").value'), 'china');
+  await click('[data-action=footprint-widget]');
+  await retry(() => shell('widget').visible, 'The native map widget did not open.');
+  assert(shell('close-widget').visible);
+  await retry(() => !shell('widget').visible, 'The native map widget did not hide.');
+  await click('[data-action=footprint-widget]');
+  await retry(() => shell('widget').visible, 'The native map widget did not reopen.');
 
   if (evidencePath) {
     await browser.evaluate('window.scrollTo(0, 0); document.querySelector("#toast").textContent = "";');
@@ -370,8 +413,13 @@ try {
   const [exit] = child.exitCode === null ? await once(child, 'exit') : [child.exitCode];
   assert.equal(exit, 0);
   await retry(() => !shell('probe').window, 'Tray or window remained after exit.');
-  const restarted = start('gaoxingcheng://footprints');
+  assert(!shell('widget').visible);
+  const restarted = start('gaoxingcheng://footprints/train');
   browser = await connect();
+  await text('h1', '旅行列车');
+  await element('#train-progress');
+  assert.equal(JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).travelTrain.journey.id, trainBeforeRestart.journey.id);
+  await click('[data-page=footprints]');
   try {
     await text('#content', '5 条记录');
   } catch (error) {
@@ -394,6 +442,11 @@ try {
   const inbox = await verifyLocalInbox();
   shell('exit');
   assert.equal((await once(restarted, 'exit'))[0], 0);
+  const preflight = start('--verify-rhythm-handoff');
+  assert.equal((await once(preflight, 'exit'))[0], 0);
+  const receipt = JSON.parse(await readFile(join(data, 'footprints-windows-handoff-v2.json'), 'utf8'));
+  assert.equal(receipt.sourceEvidence, "sqlite");
+  assert.equal(receipt.train.available, true);
   assert.deepEqual(await readFile(join(old, 'footprints.sqlite')), oldBefore);
   const verified = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
   assert.equal(verified.trips[0].items.length, 2);
@@ -402,7 +455,9 @@ try {
   console.log(JSON.stringify({ offline: true, transport: 1, lodging: 1, footprints: 5, legacyPhotos: 3,
     tray: true, dpi: current.dpi, windowIcons: current.icons, restart: true, failureRepaired: true,
     originalSourceId: historical.legacy.sourceId, visibleId: historical.id, tripLinkAfterRestart: true,
-    legacyViewer: pixels, route: 'gaoxingcheng://footprints', planner, inbox }));
+    legacyViewer: pixels, route: 'gaoxingcheng://footprints', planner, inbox,
+    train: { warmAndColdRoute: true, model3D: true, carriageInterior: true, journeyAfterRestart: true, nativeMapWidget: true,
+      destinationMap: "china", readOnlyPreflight: true, receiptVersion: receipt.schemaVersion } }));
 } finally {
   for (const socket of sockets) if (socket.readyState === WebSocket.OPEN) socket.close();
   for (const child of children) if (child.exitCode === null) {

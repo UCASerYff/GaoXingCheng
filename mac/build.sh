@@ -25,16 +25,27 @@ resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources" "$work/cache"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 flags=(-swift-version 5 -O -parse-as-library -target arm64-apple-macos14.0 -sdk "$sdk" -module-cache-path "$work/cache")
-model=("$project/mac/LibraryStore.swift" "$project/mac/RhythmFootprints.swift")
+train="$project/mac/Train"
+widgets="$project/mac/Widgets"
+model=("$project/mac/LibraryStore.swift" "$project/mac/RhythmFootprints.swift" "$train/TrainData.swift"
+    "$train/TrainEngine.swift" "$train/TravelTrainSnapshot.swift")
+train_sources=("$train/TravelTrainStore.swift" "$train/TrainPage.swift" "$train/TrainWorldScene.swift"
+    "$train/TrainRouteMap.swift" "$train/TrainMapPaths.swift" "$train/TrainSceneKit.swift"
+    "$train/TrainTheme.swift" "$train/TrainArtReader.swift")
 ai_sources=("$project/mac/ItineraryAI.swift" "$project/mac/PublicSource.swift")
 ai_frameworks=(-framework Security -framework CryptoKit -framework CFNetwork)
-app_sources=("${model[@]}" "$project/mac/GaoXingCheng.swift" "${ai_sources[@]}")
+app_sources=("${model[@]}" "$project/mac/GaoXingCheng.swift" "${ai_sources[@]}" "${train_sources[@]}"
+    "$widgets/WidgetSnapshot.swift" "$widgets/WidgetPublisher.swift")
+app_frameworks=(-framework AppKit -framework WebKit -framework SwiftUI -framework SceneKit -framework WidgetKit
+    -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers)
 xcrun --sdk macosx swiftc "${flags[@]}" "${app_sources[@]}" "${ai_frameworks[@]}" \
-    -framework AppKit -framework WebKit -lsqlite3 -o "$app/Contents/MacOS/$executable"
+    "${app_frameworks[@]}" -lsqlite3 -o "$app/Contents/MacOS/$executable"
 
 ditto "$project/app" "$resources/app"
 cp "$project/assets/AppIcon.icns" "$resources/"
 cp "$project/assets/AppIcon.png" "$resources/app/icon.png"
+/usr/bin/python3 "$train/generate_geography.py" "$resources"
+cp "$train/Geography-LICENSE.txt" "$train/Resources/"*.png "$resources/"
 info="$app/Contents/Info.plist"
 cp "$project/mac/Info.plist" "$info"
 plutil -insert CFBundleShortVersionString -string "$version" "$info"
@@ -44,21 +55,24 @@ check_bundle "$app"
 check_version "$app"
 
 xcrun --sdk macosx swiftc "${flags[@]}" "${model[@]}" "$project/mac/ModelTest.swift" -lsqlite3 -o "$work/ModelTest"
-"$work/ModelTest" "$work/Fixture"
+GAO_TEST_GEOGRAPHY="$resources/Geography.json" "$work/ModelTest" "$work/Fixture"
 xcrun --sdk macosx swiftc "${flags[@]}" "$project/mac/LibraryStore.swift" "${ai_sources[@]}" \
     "$project/mac/ItineraryAITest.swift" "${ai_frameworks[@]}" -o "$work/ItineraryAITest"
 "$work/ItineraryAITest" "$work/AIFixture"
 if [[ "$mode" == --verify-only ]]; then
+    xattr -cr "$app"
+    bash "$widgets/build.sh" "$app" "$work" "$version" "$build" -
+    check_receiver_resources "$app"
     smoke="$work/Smoke.noindex/$app_name.app"
     mkdir -p "$work/Smoke.noindex"
     ditto "$app" "$smoke"
     xcrun --sdk macosx swiftc "${flags[@]}" -D GAO_MAC_VERIFY "${app_sources[@]}" "$project/mac/NativeSmoke.swift" \
-        "${ai_frameworks[@]}" -framework AppKit -framework WebKit -lsqlite3 -o "$smoke/Contents/MacOS/$executable"
+        "${ai_frameworks[@]}" "${app_frameworks[@]}" -lsqlite3 -o "$smoke/Contents/MacOS/$executable"
     /usr/bin/codesign --force --sign - "$smoke"
     "$smoke/Contents/MacOS/$executable" --data-dir "$work/NativeSmoke" --legacy-dir "$work/Fixture/legacy"
     /usr/bin/codesign --force --sign - "$app"
-    /usr/bin/codesign --verify --strict "$app"
-    printf '%s\n' "macOS ARM64 程序、资料引擎、隔离足迹迁移及 AI 已核验，V${version}，构建 ${build}。"
+    /usr/bin/codesign --verify --deep --strict "$app"
+    printf '%s\n' "macOS ARM64 程序、隔离足迹与列车迁移、足迹小组件及 AI 已核验，V${version}，构建 ${build}。"
     if [[ -n "${GAO_MAC_VALIDATION_ARTIFACT_DIR:-}" ]]; then
         mkdir -p -- "$GAO_MAC_VALIDATION_ARTIFACT_DIR"
         out=$(cd -- "$GAO_MAC_VALIDATION_ARTIFACT_DIR" && pwd -P)
@@ -75,6 +89,7 @@ if [[ "$mode" == --verify-only ]]; then
 fi
 
 xattr -cr "$app"
+bash "$widgets/build.sh" "$app" "$work" "$version" "$build" "$signing_identity"
 /usr/bin/codesign --force --sign "$signing_identity" --identifier "$bundle_id" --timestamp=none \
     --requirements "=designated => $requirement" --entitlements "$project/mac/App.entitlements" "$app"
 check_signature "$app"

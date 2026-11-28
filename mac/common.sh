@@ -6,6 +6,8 @@ executable='GaoXingCheng'
 bundle_id='com.gaoseries.GaoXingCheng'
 team_id='5G96498KGJ'
 source_group='5G96498KGJ.com.gaojiezou.rhythm'
+widget_group='5G96498KGJ.com.gaoseries.GaoXingCheng'
+widget_bundle='com.gaoseries.GaoXingCheng.footprints.widgets'
 signing_identity=${GAO_SIGNING_IDENTITY:-A15B2B2D22B018CBC842063C9A8A589946647524}
 requirement="identifier \"$bundle_id\" and anchor apple generic and certificate leaf[subject.OU] = \"$team_id\""
 
@@ -50,10 +52,30 @@ check_version() {
 
 check_signature() {
     local app=$1 details entitlements
+    /usr/bin/codesign --verify --deep --strict "$app"
     /usr/bin/codesign --verify --strict --test-requirement "=$requirement" "$app"
     details=$(/usr/bin/codesign -dvv "$app" 2>&1)
     entitlements=$(/usr/bin/codesign -d --entitlements :- "$app" 2>/dev/null)
     grep -Fxq "TeamIdentifier=$team_id" <<< "$details" && grep -q '^Authority=Apple Development:' <<< "$details" ||
         fail "签名团队不匹配：$app"
     grep -Fq "<string>$source_group</string>" <<< "$entitlements" || fail "缺少旧足迹共享组权限：$app"
+    if [[ "$(plist_value "$app" CFBundleShortVersionString)" == "$version" &&
+          "$(plist_value "$app" CFBundleVersion)" == "$build" ]]; then
+        grep -Fq "<string>$widget_group</string>" <<< "$entitlements" || fail "缺少搞行程足迹组件共享组权限：$app"
+        check_receiver_resources "$app"
+        local widget="$app/Contents/PlugIns/GaoXingChengFootprintsWidgets.appex" widget_entitlements
+        /usr/bin/codesign --verify --strict \
+            --test-requirement "=identifier \"$widget_bundle\" and anchor apple generic and certificate leaf[subject.OU] = \"$team_id\"" "$widget"
+        widget_entitlements=$(/usr/bin/codesign -d --entitlements :- "$widget" 2>/dev/null)
+        grep -Fq "<string>$widget_group</string>" <<< "$widget_entitlements" || fail "组件共享组权限无效：$widget"
+    fi
+}
+
+check_receiver_resources() {
+    local app=$1 resources="$1/Contents/Resources" widget="$1/Contents/PlugIns/GaoXingChengFootprintsWidgets.appex"
+    [[ -s "$resources/Geography.json" && -s "$resources/DatasetManifest.json" && -s "$resources/Geography-LICENSE.txt" &&
+       -s "$resources/WorldMaterialsV357.png" && -s "$resources/FoliageV357.png" && -s "$resources/EstateMeadowV352.png" &&
+       -s "$resources/FootprintWidgetPlaces.json" && "$(plist_value "$widget" CFBundleIdentifier)" == "$widget_bundle" &&
+       "$(plist_value "$widget" CFBundleShortVersionString)" == "$version" && "$(plist_value "$widget" CFBundleVersion)" == "$build" ]] ||
+        fail "离线地理、列车资源或足迹组件缺失：$app"
 }

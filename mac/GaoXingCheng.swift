@@ -1,21 +1,35 @@
 import AppKit
 import Darwin
+import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
 @main
 struct GaoXingCheng {
     @MainActor static func main() {
-        if CommandLine.arguments.dropFirst().elementsEqual(["--prepare-rhythm-handoff"]) {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments == ["--prepare-rhythm-handoff"] || arguments == ["--prepare-rhythm-handoff", "--from-verified-import"] {
             do {
-                guard NSRunningApplication.runningApplications(withBundleIdentifier: RhythmFootprints.sourceBundleID).isEmpty else {
-                    throw LibraryError("请先从菜单栏完全退出搞节奏，再验证交接。")
+                func confirmSourceIdle() throws {
+                    guard NSRunningApplication.runningApplications(withBundleIdentifier: RhythmFootprints.sourceBundleID).isEmpty else {
+                        throw LibraryError("请先从菜单栏完全退出搞节奏，再验证交接。")
+                    }
                 }
+                try confirmSourceIdle()
                 let options = try LaunchOptions([])
                 let store = try LibraryStore(directory: options.directory)
-                let source = try RhythmFootprints.automatic(geography: nil)
-                try source.prepareHandoff(store)
-                print("搞行程已核对原足迹及照片，已写入 footprints-mac-handoff.json。")
+                guard let geography = Geography.bundledURL(resources: Bundle.main.resourceURL) else {
+                    throw LibraryError("缺少正式应用包中的离线地理资料。")
+                }
+                _ = try LibraryStore.requireFile(geography, limit: 64 * 1024 * 1024)
+                if arguments.count == 2 {
+                    let current = try RhythmFootprints.availableAutomatic(geography: geography)
+                    try RhythmFootprints.prepareArchivedHandoff(store, currentSource: current)
+                } else {
+                    let source = try RhythmFootprints.automatic(geography: geography)
+                    try source.prepareHandoff(store, confirmSourceIdle: confirmSourceIdle)
+                }
+                print("搞行程已核对原足迹、照片和旅行列车，已写入 " + RhythmFootprints.handoffFilename + "。")
             } catch {
                 FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
                 exit(1)
@@ -79,6 +93,10 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private var browser: WKWebView?
     private var bridge: ItineraryBridge?
+    private var trainWindow: NSWindow?
+    private var travelTrain: TravelTrainStore?
+    private var pendingTrain = false
+    private var footprintAnchor: String?
     private var statusItem: NSStatusItem?
     private var pendingRoute: (action: String, scope: String)?
 
@@ -103,7 +121,15 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
             let entry = app.appendingPathComponent("index.html")
             _ = try LibraryStore.requireFile(entry, limit: 2 * 1024 * 1024)
             let bridge = ItineraryBridge(entry: entry, options: options, store: store)
+            bridge.prepareArchivedTrain()
             bridge.onReady = { [weak self] in self?.deliverRoute() }
+            bridge.onOpenTrain = { [weak self] in
+                guard let self else { throw LibraryError("无法打开旅行列车。") }
+                try openTrain()
+            }
+            bridge.onLibraryChanged = { [weak self] in
+                if self?.trainWindow?.isVisible == true { self?.travelTrain?.syncTrain() }
+            }
             self.bridge = bridge
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
@@ -132,6 +158,7 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
             installMenus(icon: resources.appendingPathComponent("AppIcon.icns"))
             browser.loadFileURL(entry, allowingReadAccessTo: app)
             showWindow()
+            if pendingTrain { showTrain() }
 #if GAO_MAC_VERIFY
             if let source = options.legacyDirectory {
                 Task { await NativeSmoke.run(browser, store: fixtureStore, source: source) }
@@ -156,9 +183,14 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.last(where: { $0.scheme == "gaoxingcheng" && $0.host == "footprints" }) else { return }
+        guard let url = urls.last(where: { $0.scheme == "gaoxingcheng" && ($0.host == "footprints" || $0.host == "train") }) else { return }
         let action = url.path.split(separator: "/").first.map(String.init) ?? "map"
+        if url.host == "train" || action == "train" {
+            if bridge == nil { pendingTrain = true } else { showTrain() }
+            return
+        }
         let scope = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "scope" }?.value
+        footprintAnchor = nil
         pendingRoute = (action, scope == "world" || scope == "china" ? scope ?? "" : "")
         showWindow()
         deliverRoute()
@@ -200,32 +232,53 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    @objc private func showTrain() {
+        do { try openTrain() }
+        catch { NSAlert(error: error).runModal() }
+    }
+
+    private func openTrain() throws {
+        guard let bridge else { throw LibraryError("请先打开搞行程。") }
+        pendingTrain = false
+        if trainWindow == nil {
+            let train = try bridge.makeTrainStore { [weak self] id in
+                guard let self else { return }
+                footprintAnchor = id
+                pendingRoute = ("map", "")
+                showWindow()
+                deliverRoute()
+            }
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.title = "旅行列车"
+            window.minSize = NSSize(width: 780, height: 560)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: TrainPage().environmentObject(train))
+            window.center()
+            travelTrain = train
+            trainWindow = window
+        }
+        if trainWindow?.isMiniaturized == true { trainWindow?.deminiaturize(nil) }
+        trainWindow?.makeKeyAndOrderFront(nil)
+        travelTrain?.syncTrain()
+        NSApp.activate()
+    }
+
     private func deliverRoute() {
         guard let route = pendingRoute, let browser, bridge?.ready == true else { return }
+        let anchor = footprintAnchor ?? ""
         let script = """
             if (typeof window.gaoRoute !== 'function') return false;
-            window.gaoRoute('footprints', undefined, undefined, action);
-            if (action === 'map' && scope) {
-              const showScope = () => {
-                const selector = document.querySelector('#map-scope');
-                if (!selector) return false;
-                selector.value = scope;
-                selector.dispatchEvent(new Event('change', { bubbles: true }));
-                return true;
-              };
-              if (!showScope()) {
-                const observer = new MutationObserver(() => { if (showScope()) observer.disconnect(); });
-                observer.observe(document.querySelector('#content'), { childList: true, subtree: true });
-                setTimeout(() => observer.disconnect(), 3000);
-              }
-            }
+            window.gaoRoute('footprints', undefined, anchor, action, scope);
             return true;
             """
-        browser.callAsyncJavaScript(script, arguments: ["action": route.action, "scope": route.scope],
+        browser.callAsyncJavaScript(script, arguments: ["action": route.action, "scope": route.scope, "anchor": anchor],
                                     in: nil, in: .page) { [weak self] result in
             if let value = try? result.get(), value as? Bool == true,
-               self?.pendingRoute?.action == route.action, self?.pendingRoute?.scope == route.scope {
+               self?.pendingRoute?.action == route.action, self?.pendingRoute?.scope == route.scope,
+               (self?.footprintAnchor ?? "") == anchor {
                 self?.pendingRoute = nil
+                self?.footprintAnchor = nil
             }
         }
     }
@@ -256,6 +309,7 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
 
         let windows = NSMenu(title: "窗口")
         windows.addItem(withTitle: "打开搞行程", action: #selector(showWindow), keyEquivalent: "0").target = self
+        windows.addItem(withTitle: "旅行列车", action: #selector(showTrain), keyEquivalent: "1").target = self
         windows.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         let windowMenu = NSMenuItem()
         windowMenu.submenu = windows
@@ -275,6 +329,7 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
         item.button?.setAccessibilityLabel(applicationName)
         let statusMenu = NSMenu(title: applicationName)
         statusMenu.addItem(withTitle: "打开搞行程", action: #selector(showWindow), keyEquivalent: "").target = self
+        statusMenu.addItem(withTitle: "旅行列车", action: #selector(showTrain), keyEquivalent: "").target = self
         statusMenu.addItem(.separator())
         statusMenu.addItem(withTitle: "退出搞行程", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "").target = NSApp
         item.menu = statusMenu
@@ -302,6 +357,8 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
     private var temporaryFiles: [URL] = []
     private(set) var ready = false
     var onReady: (() -> Void)?
+    var onOpenTrain: (() throws -> Void)?
+    var onLibraryChanged: (() -> Void)?
 
     init(entry: URL, options: LaunchOptions, store: Result<LibraryStore, Error>) {
         self.entry = entry.resolvingSymlinksInPath().standardizedFileURL
@@ -380,12 +437,23 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
             guard let library = args["library"] as? JSON, let revision = args["expectedRevision"] as? Int else {
                 replyHandler(nil, "资料版本无效。"); return
             }
-            perform(replyHandler) { [store] in ["library": try store.get().write(library, expectedRevision: revision)] as JSON }
+            let resources = Bundle.main.resourceURL, isolated = options.isolated
+            perform({ [weak self] value, error in
+                if error == nil { self?.onLibraryChanged?() }
+                replyHandler(value, error)
+            }) { [store] in
+                let saved = try store.get().write(library, expectedRevision: revision)
+                FootprintWidgetPublisher.publish(saved, resources: resources, isolated: isolated)
+                return ["library": saved] as JSON
+            }
         case "attach": attach(window: message.webView?.window, replyHandler)
         case "openAttachment": openAttachment(args, replyHandler)
         case "share": share(args, window: message.webView?.window, replyHandler)
         case "openURL": openExternal(args, replyHandler)
-        case "openLegacy": openLegacy(replyHandler)
+        case "openTrain":
+            guard let onOpenTrain else { replyHandler(nil, "无法打开旅行列车。"); return }
+            do { try onOpenTrain(); replyHandler(["opened": true], nil) }
+            catch { replyHandler(nil, error.localizedDescription) }
         case "importLegacy": importLegacy(window: message.webView?.window, replyHandler)
         case "aiStatus", "aiConfigure", "aiClear", "aiFetch", "aiPrepare", "aiExtract", "aiCancel":
             handleAI(method, args, replyHandler)
@@ -431,7 +499,7 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     func finishPendingWork(_ completion: @escaping @MainActor () -> Void) {
-        work.async { DispatchQueue.main.async { completion() } }
+        work.async { FootprintWidgetPublisher.finishPendingPublishes(completion) }
     }
 
     func removeTemporaryFiles() {
@@ -450,14 +518,34 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
         }
     }
 
-    private var legacyApp: URL? {
-        guard !options.isolated else { return nil }
-        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: RhythmFootprints.sourceBundleID)
+    private var legacyGeography: URL? {
+        options.geography ?? Geography.bundledURL(resources: Bundle.main.resourceURL)
     }
 
-    private var legacyGeography: URL? {
-        if let geography = options.geography { return geography }
-        return legacyApp?.appendingPathComponent("Contents/Frameworks/RhythmFootprints.framework/Versions/A/Resources/Geography.json")
+    func prepareArchivedTrain() {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: RhythmFootprints.sourceBundleID).isEmpty else { return }
+        let geography = legacyGeography, source = options.legacyDirectory, isolated = options.isolated
+        work.async { [store] in
+            guard let library = try? store.get(), let snapshot = try? library.read(),
+                  RhythmFootprints.needsArchivedTrain(snapshot) else { return }
+            do {
+                let current: RhythmFootprints?
+                if let source { current = RhythmFootprints(directory: source, geography: geography, group: nil) }
+                else { current = isolated ? nil : try RhythmFootprints.availableAutomatic(geography: geography) }
+                _ = try RhythmFootprints.seedArchivedTrain(in: library, currentSource: current)
+            } catch {
+                // The normal library stays available. Bootstrap and the train show the missing migration.
+            }
+        }
+    }
+
+    func makeTrainStore(showMap: @escaping (String?) -> Void) throws -> TravelTrainStore {
+        try TravelTrainStore(store: store.get(), work: work, resources: Bundle.main.resourceURL, isolated: options.isolated,
+                             showMap: showMap, showAttachment: { [weak self] descriptor in
+            self?.openAttachment(["attachment": descriptor]) { _, error in
+                if let error { NSAlert(error: LibraryError(error)).runModal() }
+            }
+        })
     }
 
     private func isEntry(_ url: URL?) -> Bool {
@@ -466,20 +554,32 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     private func bootstrap(_ reply: @escaping Reply) {
-        let installed = legacyApp != nil
         let configured = options.legacyDirectory != nil
-        let enablePicker = !options.isolated
+        let isolated = options.isolated
+        let resources = Bundle.main.resourceURL
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         perform(reply) { [store] in
             let library = try store.get()
-            let proof = library.directory.appendingPathComponent("footprints-mac-handoff.json")
-            var result: JSON = ["library": try LibraryStore.publicLibrary(library.read()), "version": version, "build": build,
-                                "deviceZone": TimeZone.current.identifier, "legacyAvailable": installed || configured,
-                                "legacyVisible": installed || configured, "legacyPicker": enablePicker,
-                                "legacyTransferred": (try? LibraryStore.exists(proof)) == true]
-            if installed { result["legacyRoute"] = RhythmFootprints.sourceURL }
-            return result
+            let snapshot = try library.read()
+            let proofFile = library.directory.appendingPathComponent(RhythmFootprints.handoffFilename)
+            let proof: JSON?
+            if (try? LibraryStore.requireFile(proofFile, limit: 64 * 1024 * 1024)) != nil,
+               let data = try? Data(contentsOf: proofFile) {
+                proof = (try? JSONSerialization.jsonObject(with: data)) as? JSON
+            } else { proof = nil }
+            let ledger = snapshot[TrainTransfer.migrationKey] as? JSON
+            let archive = (snapshot["imports"] as? JSON)?[RhythmFootprints.archiveKey] as? JSON
+            let fingerprint = proof?["fingerprint"] as? String
+            let transferred = proof?["schemaVersion"] as? Int == 2 && proof?["sourceEvidence"] as? String == "sqlite" &&
+                fingerprint != nil && fingerprint == archive?["fingerprint"] as? String && ledger != nil
+            FootprintWidgetPublisher.publish(snapshot, resources: resources, isolated: isolated)
+            return ["library": LibraryStore.publicLibrary(snapshot), "version": version, "build": build,
+                    "deviceZone": TimeZone.current.identifier, "nativeTrain": true,
+                    "legacyAvailable": configured || !isolated, "legacyVisible": configured || !isolated,
+                    "legacyPicker": !isolated, "legacyTransferred": transferred,
+                    "legacyWarning": RhythmFootprints.needsArchivedTrain(snapshot)
+                        ? "旧列车尚待核验。请退出原搞节奏后，在足迹页重新导入旧资料。" : ""] as JSON
         }
     }
 
@@ -540,23 +640,11 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
               let host = url.host?.lowercased(), url.user == nil, url.password == nil, url.port == nil else {
             reply(nil, "地图地址无效。"); return
         }
-        let allowed = (url.scheme == "https" && (host == "maps.apple.com" || host == "maps.google.com" ||
-            ((host == "www.google.com" || host == "google.com") && url.path.hasPrefix("/maps")))) || url.absoluteString == RhythmFootprints.sourceURL
+        let allowed = url.scheme == "https" && (host == "maps.apple.com" || host == "maps.google.com" ||
+            ((host == "www.google.com" || host == "google.com") && url.path.hasPrefix("/maps")))
         guard allowed else { reply(nil, "地址不属于可打开的地图服务。"); return }
-        if url.absoluteString == RhythmFootprints.sourceURL { openLegacy(reply); return }
         if NSWorkspace.shared.open(url) { reply(["opened": true], nil) }
         else { reply(nil, "无法打开地图地址。") }
-    }
-
-    private func openLegacy(_ reply: @escaping Reply) {
-        guard let sourceApp = legacyApp, let url = URL(string: RhythmFootprints.sourceURL) else {
-            reply(nil, "找不到原搞节奏应用。"); return
-        }
-        NSWorkspace.shared.open([url], withApplicationAt: sourceApp, configuration: .init()) { _, error in
-            DispatchQueue.main.async {
-                if let error { reply(nil, error.localizedDescription) } else { reply(["opened": true], nil) }
-            }
-        }
     }
 
     private func importLegacy(window: NSWindow?, _ reply: @escaping Reply) {
@@ -584,15 +672,21 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegat
         panel.beginSheetModal(for: window) { [weak self] result in
             guard let self else { reply(nil, "迁移未完成。"); return }
             guard result == .OK, let directory = panel.url else { reply(nil, "已取消足迹导入。"); return }
-            let catalog = geography ?? directory.appendingPathComponent("Geography.json")
-            self.runImport(RhythmFootprints(directory: directory, geography: catalog, group: nil), reply)
+            self.runImport(RhythmFootprints(directory: directory, geography: geography, group: nil), reply)
         }
     }
 
     private func runImport(_ source: RhythmFootprints, _ reply: @escaping Reply) {
-        perform(reply) { [store] in
+        let resources = Bundle.main.resourceURL, isolated = options.isolated
+        perform({ [weak self] value, error in
+            if error == nil { self?.onLibraryChanged?() }
+            reply(value, error)
+        }) { [store] in
             var result = try source.importInto(store.get())
-            if let library = result["library"] as? JSON { result["library"] = LibraryStore.publicLibrary(library) }
+            if let library = result["library"] as? JSON {
+                FootprintWidgetPublisher.publish(library, resources: resources, isolated: isolated)
+                result["library"] = LibraryStore.publicLibrary(library)
+            }
             return result
         }
     }
