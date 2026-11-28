@@ -232,7 +232,7 @@ def main() -> None:
     icon = ROOT / "assets" / "app.ico"
     icon_data = icon.read_bytes()
     msi_sha, exe_sha = checksums(msi, exe)
-    with TemporaryDirectory(prefix="GaoXingCheng-MSI-", dir=exe.parent) as temporary:
+    with TemporaryDirectory(prefix="GaoXingCheng-MSI-") as temporary:
         with installer["Database"](msi) as db:
             metadata = verify_tables(db, icon_data)
             verify_cabinet(db, Path(temporary), exe_sha)

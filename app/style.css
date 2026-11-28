@@ -129,6 +129,8 @@ dialog h2 { margin-bottom: 15px; }
 .result-list button strong { overflow-wrap: anywhere; }
 #search-input { width: 100%; }
 #card-preview { width: 100%; min-height: 200px; white-space: pre; line-height: 1.6; }
+.photo-preview { width: min(850px, calc(100vw - 26px)); }
+.photo-preview img { display: block; width: 100%; max-height: 65vh; object-fit: contain; }
 #toast { position: fixed; z-index: 3; left: 50%; bottom: 16px; transform: translateX(-50%); color: white; background: #332b1e;
   border-radius: 8px; padding: 8px 12px; max-width: min(90vw, 550px); white-space: pre-wrap; }
 #toast:empty { display: none; }

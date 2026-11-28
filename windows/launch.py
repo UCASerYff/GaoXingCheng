@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes as c
 import hashlib
 import os
@@ -18,6 +19,7 @@ import winreg
 
 import legacy
 import native
+from photo_preview import PhotoPreviewError, preview_photo
 from store import Library, LibraryError
 
 
@@ -25,6 +27,7 @@ LEGACY_ROUTE = "gaojiezou://footprints"
 ENTRY_ROUTE = "gaoxingcheng://footprints"
 SAFE_PREVIEW = {".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".md", ".png", ".jpg",
                 ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".tif", ".tiff", ".mp4", ".mov"}
+IN_APP_PHOTOS = {".heic", ".heif", ".png"}
 
 
 def error(message: str):
@@ -67,8 +70,7 @@ class Bridge:
                 selection = self.window.create_file_dialog(self.webview.FileDialog.OPEN, allow_multiple=False)
                 result = {"attachment": self.library.add_attachment(Path(selection[0])) if selection else None}
             elif method == "openAttachment":
-                self._open_attachment(args["attachment"])
-                result = {}
+                result = self._open_attachment(args["attachment"])
             elif method == "share":
                 result = self._share(args)
             elif method == "importLegacy":
@@ -88,7 +90,7 @@ class Bridge:
             else:
                 raise LibraryError("未知的桌面操作。")
             return {"ok": True, "value": result}
-        except (LibraryError, legacy.LegacyImportError) as failure:
+        except (LibraryError, legacy.LegacyImportError, PhotoPreviewError) as failure:
             return {"ok": False, "error": str(failure)}
         except (OSError, ValueError, KeyError, TypeError, UnicodeError):
             return {"ok": False, "error": "无法完成本机操作，请检查资料路径和文件权限。"}
@@ -108,7 +110,15 @@ class Bridge:
         return {"saved": True}
 
     def _open_attachment(self, entry):
-        source = self.library.attachment_path(entry)
+        suffix = Path(entry["name"]).suffix.lower()
+        source = self.library.attachment_path(entry, verify=suffix not in IN_APP_PHOTOS)
+        if suffix in IN_APP_PHOTOS:
+            original = source.read_bytes()
+            digest = hashlib.sha256(original).hexdigest()
+            if digest != entry["sha256"]:
+                raise LibraryError("附件校验失败。")
+            png = preview_photo(original, suffix)
+            return {"preview": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}
         directory = self.temp / entry["sha256"]
         directory.mkdir(exist_ok=True)
         target = directory / entry["name"]
@@ -118,6 +128,7 @@ class Bridge:
             os.startfile(target)
         else:
             os.startfile(directory)
+        return {}
 
 
 class Desktop:

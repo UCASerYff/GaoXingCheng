@@ -1,4 +1,4 @@
-# 搞行程 V1.00
+# 搞行程 V1.01
 
 搞行程是搞系列独立的离线行程工作台，用来安排旅行、出差和会议。关闭主窗口后，可从 Windows 通知区域或 macOS 菜单栏重开。需要完全退出时，使用托盘或应用菜单中的退出操作。
 
@@ -9,7 +9,7 @@
 
 ## 安装和资料
 
-Windows 10/11 x64 使用 `windows/dist/GaoXingCheng-Windows-1.00-build1-x64.msi`，需要 Microsoft Edge WebView2 Runtime。Mac 正式包名为 `GaoXingCheng-1.00.dmg`，当前源代码目标为 Apple Silicon 与 macOS 14 或以上。
+Windows 10/11 x64 使用 `windows/dist/GaoXingCheng-Windows-1.01-build2-x64.msi`，需要 Microsoft Edge WebView2 Runtime。Mac 正式包名为 `GaoXingCheng-1.01.dmg`，当前源代码目标为 Apple Silicon 与 macOS 14 或以上。
 
 行程、清单、足迹和迁移索引在独立的 `library.json` 中，附件按内容摘要保存。Windows 资料目录为 `%APPDATA%\GaoSeries\GaoXingCheng`。macOS 资料目录为 `~/Library/Application Support/GaoSeries/GaoXingCheng`。升级和卸载保留这些资料。
 

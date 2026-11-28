@@ -1,6 +1,6 @@
 # 搞行程
 
-- 搞系列独立应用，技术名 GaoXingCheng，应用标识 com.gaoseries.GaoXingCheng。首版 V1.00，构建 1。后续每次正式发行版本增加 0.01，构建号增加 1。VERSION 和 BUILD 是两端共同的版本来源。
+- 搞系列独立应用，技术名 GaoXingCheng，应用标识 com.gaoseries.GaoXingCheng。首轮本机安装为 V1.00，构建 1。当前交付为 V1.01，构建 2。后续每次正式发行版本增加 0.01，构建号增加 1。VERSION 和 BUILD 是两端共同的版本来源。
 - 正式本机入口为 Windows `D:\GaoSeries\GaoXingCheng\GaoXingCheng.exe` 与 macOS `/Applications/搞行程.app`。关闭主窗后保留通知区域或菜单栏入口。明确退出时先等待写入并确认未保存的编辑。
 - Windows 本机资料位于 `%APPDATA%\GaoSeries\GaoXingCheng`，macOS 位于 `~/Library/Application Support/GaoSeries/GaoXingCheng`。升级及卸载保留行程、足迹和附件。资料无效或主文件异常缺失时停止写入。更新和迁移遵循系列无备份约定。
 - 足迹只读迁入。保留原库与照片文件，迁移重试保留浏览后的本机行程关联。原始记录、照片索引和迁移回执属于现用行程资料。合成测试必须指定本应用隔离资料目录。

@@ -1,8 +1,11 @@
 import Foundation
+import ImageIO
 import SQLite3
 
 @main
 struct ModelTest {
+    private static let visitIDs = ["Day", "month", "unknown", "year"]
+
     static func main() throws {
         let arguments = CommandLine.arguments.dropFirst()
         guard let path = arguments.last, path.hasPrefix("/"), arguments.count == 1 || arguments.first == "--prepare" else {
@@ -24,8 +27,19 @@ struct ModelTest {
             print(sourceRoot.path)
             return
         }
-        let before = try Data(contentsOf: source.database)
+        try verifyRouteContract(source)
         let target = root.appendingPathComponent("new", isDirectory: true)
+        try verifyMigration(source, photo: photo, content: content, target: target)
+        try verifyAfterReopen(source, photoID: photoID, original: content, target: target)
+        let corrupt = root.appendingPathComponent("corrupt", isDirectory: true)
+        try FileManager.default.createDirectory(at: corrupt, withIntermediateDirectories: false)
+        try Data("no library".utf8).write(to: corrupt.appendingPathComponent("user-file"))
+        try expectError("missing main library") { _ = try LibraryStore(directory: corrupt) }
+        print("合成旧足迹、重开后原 ID、JPEG 附件、重试去重、原资料保留和链接契约核验通过。")
+    }
+
+    private static func verifyMigration(_ source: RhythmFootprints, photo: URL, content: Data, target: URL) throws {
+        let before = try Data(contentsOf: source.database)
         let store = try LibraryStore(directory: target)
         try expectError("duplicate writer") { _ = try LibraryStore(directory: target) }
         try expectError("missing legacy photo fails atomically") { _ = try source.importInto(store) }
@@ -90,11 +104,53 @@ struct ModelTest {
         try check((updated?["legacy"] as? JSON)?["tripTitle"] as? String == "变更会议名", "reimport missed source metadata")
         try check(try Data(contentsOf: liveWAL) == beforeWAL, "read-only import modified source WAL")
         try source.prepareHandoff(store)
-        let corrupt = root.appendingPathComponent("corrupt", isDirectory: true)
-        try FileManager.default.createDirectory(at: corrupt, withIntermediateDirectories: false)
-        try Data("no library".utf8).write(to: corrupt.appendingPathComponent("user-file"))
-        try expectError("missing main library") { _ = try LibraryStore(directory: corrupt) }
-        print("合成旧足迹、精确日期、附件、重试、更新、来源保留和交接凭据核验通过。")
+    }
+
+    private static func verifyAfterReopen(_ source: RhythmFootprints, photoID: String, original: Data, target: URL) throws {
+        let reopened = try LibraryStore(directory: target)
+        let library = try reopened.read()
+        let visits = library["footprints"] as? [JSON] ?? []
+        let visibleIDs = visits.compactMap { $0["id"] as? String }.sorted()
+        let originalIDs = visits.compactMap { ($0["legacy"] as? JSON)?["id"] as? String }.sorted()
+        let normalizedIDs = visitIDs.map { "rhythm:" + $0.lowercased() }
+        try check(visibleIDs == normalizedIDs && originalIDs == visitIDs, "exact visit IDs after reopen")
+        guard let visit = visits.first(where: { $0["id"] as? String == "rhythm:day" }),
+              let attachments = visit["attachments"] as? [JSON], attachments.count == 1,
+              let attachment = attachments.first else { throw LibraryError("reopened historical attachment missing") }
+        try check(visit["tripId"] as? String == "itinerary-fixture", "trip linkage after reopen")
+        let archive = (library["imports"] as? JSON)?[RhythmFootprints.archiveKey] as? JSON
+        let rows = archive?["rows"] as? [JSON] ?? []
+        let archivedIDs = rows.compactMap { row -> String? in
+            guard let kind = row["kind"] as? String, let id = row["id"] as? String else { return nil }
+            return kind + ":" + id
+        }.sorted()
+        let expected = (["city:c-fixture", "meta:main", "photo:" + photoID, "trip:t-fixture"] + visitIDs.map { "visit:" + $0 }).sorted()
+        try check(archivedIDs == expected, "exact old SQLite row identities after reopen")
+        let attachmentURL = try reopened.readableAttachment(attachment)
+        let bytes = try Data(contentsOf: attachmentURL)
+        try check(bytes == original && attachment["sha256"] as? String == LibraryStore.hash(original), "reopened attachment differs from source digest")
+        guard let imageSource = CGImageSourceCreateWithURL(attachmentURL as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
+            throw LibraryError("reopened attachment cannot be decoded as an image")
+        }
+        try check(image.width == 2 && image.height == 2, "reopened fixture image dimensions")
+
+        let repeated = try source.importInto(reopened)
+        let statistics = repeated["importResult"] as? JSON
+        try check(statistics?["added"] as? Int == 0 && statistics?["updated"] as? Int == 0, "reopened import added duplicate records")
+        let final = try reopened.read()
+        try check(final["revision"] as? Int == library["revision"] as? Int, "reopened import changed revision")
+    }
+
+    private static func verifyRouteContract(_ source: RhythmFootprints) throws {
+        try check(RhythmFootprints.groupID == "5G96498KGJ.com.gaojiezou.rhythm", "legacy group identity changed")
+        try check(RhythmFootprints.sourceBundleID == "com.gaojiezou.rhythm", "legacy app identity changed")
+        try check(RhythmFootprints.sourceURL == "gaojiezou://footprints/map", "legacy fallback URL changed")
+        try check(source.database.path == source.directory.appendingPathComponent("footprints.sqlite").path, "legacy database basename changed")
+        let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: assets.appendingPathComponent("Info.plist")), options: [], format: nil) as? JSON
+        let urlTypes = plist?["CFBundleURLTypes"] as? [JSON]
+        try check(urlTypes?.first?["CFBundleURLSchemes"] as? [String] == ["gaoxingcheng"], "incoming route scheme changed")
     }
 
     private static func check(_ assertion: @autoclosure () throws -> Bool, _ message: String) throws {
@@ -123,7 +179,7 @@ struct ModelTest {
         guard opened == SQLITE_OK else { throw LibraryError("fixture open failed") }
         try execute(db, "CREATE TABLE items(kind TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(kind,id))")
         try row(db, "meta", "main", ["schema": 1, "datasetVersion": "2026-09-21.1", "residentCityID": "c-fixture",
-                                     "modifiedAt": "2026-01-01T00:00:00Z", "train": ["lifetimeMaterials": 123, "claimedVisitIDs": ["day"]]])
+                                     "modifiedAt": "2026-01-01T00:00:00Z", "train": ["lifetimeMaterials": 123, "claimedVisitIDs": ["Day"]]])
         try row(db, "city", "c-fixture", ["id": "c-fixture", "name": "合成市", "countryID": "JPN", "isCustom": true,
                                          "province": "合成省", "latitude": 35.1, "longitude": 139.2, "aliases": "Fixture"])
         try row(db, "trip", "t-fixture", ["id": "t-fixture", "name": "原旅行", "note": "历史", "createdAt": "2020-02-29T09:10:00Z"])
@@ -132,9 +188,10 @@ struct ModelTest {
                              ["precision": "month", "year": 2020, "month": 8],
                              ["precision": "day", "year": 2020, "month": 2, "day": 29]]
         for date in dates {
-            guard let id = date["precision"] as? String else { throw LibraryError("fixture date") }
+            guard let precision = date["precision"] as? String else { throw LibraryError("fixture date") }
+            let id = precision == "day" ? "Day" : precision
             try row(db, "visit", id, ["id": id, "cityID": "c-fixture", "date": date, "tripID": "t-fixture",
-                                       "note": "旧记录", "photoIDs": id == "day" ? [photoID] : [],
+                                       "note": "旧记录", "photoIDs": precision == "day" ? [photoID] : [],
                                        "createdAt": "2020-02-29T09:10:00Z", "modifiedAt": "2020-03-01T14:45:12Z"])
         }
     }

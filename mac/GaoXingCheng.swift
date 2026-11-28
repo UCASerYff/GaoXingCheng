@@ -76,7 +76,7 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
     private var browser: WKWebView?
     private var bridge: ItineraryBridge?
     private var statusItem: NSStatusItem?
-    private var pendingAction: String?
+    private var pendingRoute: (action: String, scope: String)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
@@ -137,7 +137,9 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.last(where: { $0.scheme == "gaoxingcheng" && $0.host == "footprints" }) else { return }
-        pendingAction = url.path.split(separator: "/").first.map(String.init) ?? "map"
+        let action = url.path.split(separator: "/").first.map(String.init) ?? "map"
+        let scope = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "scope" }?.value
+        pendingRoute = (action, scope == "world" || scope == "china" ? scope ?? "" : "")
         showWindow()
         deliverRoute()
     }
@@ -176,10 +178,32 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
     }
 
     private func deliverRoute() {
-        guard let action = pendingAction, let browser, bridge?.ready == true else { return }
-        browser.callAsyncJavaScript("if (typeof window.gaoRoute !== 'function') return false; window.gaoRoute('footprints', undefined, undefined, action); return true;",
-            arguments: ["action": action], in: nil, in: .page) { [weak self] result in
-            if let value = try? result.get(), value as? Bool == true, self?.pendingAction == action { self?.pendingAction = nil }
+        guard let route = pendingRoute, let browser, bridge?.ready == true else { return }
+        let script = """
+            if (typeof window.gaoRoute !== 'function') return false;
+            window.gaoRoute('footprints', undefined, undefined, action);
+            if (action === 'map' && scope) {
+              const showScope = () => {
+                const selector = document.querySelector('#map-scope');
+                if (!selector) return false;
+                selector.value = scope;
+                selector.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+              };
+              if (!showScope()) {
+                const observer = new MutationObserver(() => { if (showScope()) observer.disconnect(); });
+                observer.observe(document.querySelector('#content'), { childList: true, subtree: true });
+                setTimeout(() => observer.disconnect(), 3000);
+              }
+            }
+            return true;
+            """
+        browser.callAsyncJavaScript(script, arguments: ["action": route.action, "scope": route.scope],
+                                    in: nil, in: .page) { [weak self] result in
+            if let value = try? result.get(), value as? Bool == true,
+               self?.pendingRoute?.action == route.action, self?.pendingRoute?.scope == route.scope {
+                self?.pendingRoute = nil
+            }
         }
     }
 

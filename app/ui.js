@@ -426,6 +426,19 @@
     });
   }
 
+  function showPhoto(name, url) {
+    if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(url)) throw new Error("照片预览格式无效。");
+    const preview = document.createElement("dialog");
+    preview.className = "photo-preview";
+    preview.setAttribute("aria-label", name);
+    preview.innerHTML = '<div class="dialog-body"><h2>' + e(name) + '</h2><img alt="' + e(name) +
+      '" src="' + url + '"><div class="dialog-actions"><button type="button">关闭</button></div></div>';
+    preview.querySelector("button").addEventListener("click", () => preview.close());
+    preview.addEventListener("close", () => preview.remove(), { once: true });
+    document.body.append(preview);
+    preview.showModal();
+  }
+
   document.addEventListener("click", async event => {
     const button = event.target.closest("button");
     if (!button || !state) return;
@@ -478,7 +491,15 @@
           dialogState.dirty = true;
           dialog.querySelector("#form-attachments").innerHTML = attachments(dialogState.attachments, true);
           break;
-        case "attachment": await native("openAttachment", { attachment: JSON.parse(button.dataset.attachment) }); break;
+        case "attachment": {
+          button.disabled = true;
+          const attachment = JSON.parse(button.dataset.attachment);
+          try {
+            const result = await native("openAttachment", { attachment });
+            if (result?.preview) showPhoto(attachment.name, result.preview);
+          } finally { button.disabled = false; }
+          break;
+        }
         case "remove-check":
           await commit(data => {
             const item = data.trips.find(row => row.id === trip);

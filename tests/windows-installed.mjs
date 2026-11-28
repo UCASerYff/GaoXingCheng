@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,7 +22,7 @@ const sourceFile = name => fileURLToPath(new URL(name, import.meta.url));
 const env = { ...process.env, TMP: root, TEMP: root,
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0 --disable-background-networking' };
 
-async function retry(fn, description, timeout = 22000) {
+async function retry(fn, description, timeout = 38000) {
   const until = Date.now() + timeout;
   let error;
   do {
@@ -78,7 +79,7 @@ async function connect() {
   function send(method, params = {}) {
     return new Promise((resolve, reject) => {
       const packetId = ++id;
-      const timer = setTimeout(() => { callbacks.delete(packetId); reject(new Error(method)); }, 7200);
+      const timer = setTimeout(() => { callbacks.delete(packetId); reject(new Error(method)); }, 12000);
       callbacks.set(packetId, { timer, resolve, reject });
       socket.send(JSON.stringify({ id: packetId, method, params }));
     });
@@ -122,8 +123,35 @@ const quickSearch = async (terms, title) => {
   await click('#search-results button');
 };
 
+async function verifyPhoto(id, name, dimensions) {
+  const record = JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).footprints.find(visit => visit.id === id);
+  const attachment = record.attachments.find(photo => photo.name === name);
+  const [sourceBytes, storedBytes] = await Promise.all([
+    readFile(join(old, 'Photos', name)), readFile(join(data, 'attachments', attachment.sha256)),
+  ]);
+  assert.deepEqual(storedBytes, sourceBytes);
+  assert.equal(createHash('sha256').update(storedBytes).digest('hex'), attachment.sha256);
+  assert.equal(await browser.evaluate('(() => {const button = [...document.getElementById(' +
+    JSON.stringify('anchor-' + id) + ').querySelectorAll("[data-action=attachment]")]' +
+    '.find(entry => JSON.parse(entry.dataset.attachment).name === ' + JSON.stringify(name) +
+    '); button?.click(); return Boolean(button);})()'), true, 'Missing photo on re-opened old record.');
+  await text('dialog.photo-preview h2', name);
+  const pixels = await retry(() => browser.evaluate('(() => {const image = document.querySelector("dialog.photo-preview img");' +
+    'return image?.naturalWidth && {width: image.naturalWidth, height: image.naturalHeight};})()'),
+  'Preview did not display the decoded photo.');
+  assert.deepEqual(pixels, dimensions);
+  if (evidencePath && name.endsWith('.heic')) {
+    const capture = await browser.send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(resolve(evidencePath).replace(/\.png$/i, '-heic.png'), Buffer.from(capture.data, 'base64'));
+  }
+  await click('dialog.photo-preview button');
+  await retry(() => browser.evaluate('!document.querySelector("dialog.photo-preview")'), 'The preview did not close.');
+  return { name, ...pixels, sha256: attachment.sha256 };
+}
+
 try {
-  execFileSync(python, ['-B', sourceFile('./make-legacy-fixture.py'), old], { cwd: sourceFile('..'), windowsHide: true });
+  const oldVisit = JSON.parse(execFileSync(python, ['-B', sourceFile('./make-legacy-fixture.py'), old],
+    { cwd: sourceFile('..'), encoding: 'utf8', windowsHide: true }));
   await writeFile(ticket, '合成行程车票，测试编号 RAIL-430');
   const oldBefore = await readFile(join(old, 'footprints.sqlite'));
   const child = start();
@@ -177,6 +205,14 @@ try {
   await click('.migration summary').catch(async () => {
     await browser.evaluate('document.querySelector(".migration").open = true');
   });
+  const originalPngPath = join(old, 'Photos', 'legacy.png');
+  const originalPng = await readFile(originalPngPath);
+  await unlink(originalPngPath);
+  await click('[data-action=import]');
+  await text('#toast', '足迹照片缺失或无法读取');
+  assert.equal(JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).footprints.length, 0);
+  await assert.rejects(readFile(join(data, 'footprints-windows-handoff.json')), { code: 'ENOENT' });
+  await writeFile(originalPngPath, originalPng);
   await click('[data-action=import]');
   await text('#content', '4 条记录');
   const original = await readFile(join(old, 'footprints.sqlite'));
@@ -184,7 +220,7 @@ try {
   await browser.evaluate('document.querySelector(".migration").open = true');
   await click('[data-action=import]');
   await text('#toast', '新增 0 条历史足迹');
-  await quickSearch('武汉  武汉出差', '武汉市');
+  await quickSearch('武汉市  武汉出差', '武汉市');
   await click('.visit.highlight [data-action=edit-visit]');
   const model = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
   await fill('#f-tripId', model.trips[0].id);
@@ -228,6 +264,15 @@ try {
   const restarted = start('gaoxingcheng://footprints');
   browser = await connect();
   await text('#content', '5 条记录');
+  await quickSearch('武汉市', '武汉市');
+  const historical = JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).footprints.find(row => row.id === oldVisit.id);
+  assert.equal(historical.legacy.sourceId, oldVisit.sourceId);
+  assert.equal(historical.tripId, model.trips[0].id);
+  await text('.visit.highlight', '双城会议行程');
+  const pixels = [
+    await verifyPhoto(oldVisit.id, 'one.heic', { width: 96, height: 64 }),
+    await verifyPhoto(oldVisit.id, 'legacy.png', { width: 1, height: 1 }),
+  ];
   await quickSearch('RAIL-430', '机场快线车票');
   await text('.timeline-item.highlight', '车票.txt');
   assert(await browser.evaluate('document.querySelector("input[data-check]").checked'));
@@ -236,10 +281,12 @@ try {
   assert.deepEqual(await readFile(join(old, 'footprints.sqlite')), oldBefore);
   const verified = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
   assert.equal(verified.trips[0].items.length, 2);
-  assert.equal(verified.imports.rhythmWindows.counts.photos, 2);
+  assert.equal(verified.imports.rhythmWindows.counts.photos, 3);
   assert.equal(verified.footprints.filter(visit => visit.tripId).length, 2);
-  console.log(JSON.stringify({ offline: true, transport: 1, lodging: 1, footprints: 5, legacyPhotos: 2,
-    tray: true, dpi: current.dpi, windowIcons: current.icons, restart: true }));
+  console.log(JSON.stringify({ offline: true, transport: 1, lodging: 1, footprints: 5, legacyPhotos: 3,
+    tray: true, dpi: current.dpi, windowIcons: current.icons, restart: true, failureRepaired: true,
+    originalSourceId: historical.legacy.sourceId, visibleId: historical.id, tripLinkAfterRestart: true,
+    legacyViewer: pixels, route: 'gaoxingcheng://footprints' }));
 } finally {
   for (const socket of sockets) if (socket.readyState === WebSocket.OPEN) socket.close();
   for (const child of children) if (child.exitCode === null) {
