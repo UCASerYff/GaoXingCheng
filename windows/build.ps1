@@ -34,6 +34,18 @@ function Invoke-Checked([string] $Program, [string[]] $Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
 }
 
+function Confirm-EdgeArchive([string] $Executable) {
+    $pythonPathBefore = $env:PYTHONPATH
+    try {
+        if ($DependencyDirectory) {
+            $env:PYTHONPATH = (Resolve-Path -LiteralPath $DependencyDirectory).Path
+        }
+        Invoke-Checked $Python @('-B', (Join-Path $PSScriptRoot 'verify_frozen.py'), $Executable)
+    } finally {
+        $env:PYTHONPATH = $pythonPathBefore
+    }
+}
+
 function Build-Executable {
     New-Item -ItemType Directory -Force -Path $staged, $payload | Out-Null
     $appIcon = Join-Path $staged 'icon.png'
@@ -62,7 +74,10 @@ VSVersionInfo(
         Invoke-Checked $Python @('-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed',
             '--name', 'GaoXingCheng', '--icon', $icon, '--version-file', $resource,
             '--manifest', (Join-Path $PSScriptRoot 'GaoXingCheng.exe.manifest'),
-            '--collect-all', 'webview', '--collect-all', 'pythonnet', '--collect-all', 'clr_loader',
+            '--additional-hooks-dir', (Join-Path $PSScriptRoot 'hooks'),
+            '--exclude-module', 'webview.platforms.android', '--exclude-module', 'webview.platforms.cef',
+            '--exclude-module', 'webview.platforms.cocoa', '--exclude-module', 'webview.platforms.gtk',
+            '--exclude-module', 'webview.platforms.mshtml', '--exclude-module', 'webview.platforms.qt',
             '--copy-metadata', 'tzdata',
             '--add-data', "$app;app", '--add-data', "$appIcon;app",
             '--add-data', "$assets;assets", '--add-data', "$icon;.", '--add-data', "$versionFile;.",
@@ -85,6 +100,7 @@ if ($CandidateExecutable) {
 } else {
     Build-Executable
 }
+Confirm-EdgeArchive $binary
 
 if ($ExecutableOnly) {
     Write-Output $binary

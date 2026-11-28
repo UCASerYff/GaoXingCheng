@@ -22,6 +22,7 @@ const usedProfiles = new Set();
 const sourceFile = name => fileURLToPath(new URL(name, import.meta.url));
 const env = { ...process.env, TMP: root, TEMP: root,
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0 --disable-background-networking' };
+const noRuntime = { ...env, WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: join(root, 'missing-runtime') };
 
 async function retry(fn, description, timeout = 38000) {
   const until = Date.now() + timeout;
@@ -41,10 +42,10 @@ function shell(method, extra = []) {
     { encoding: 'utf8', windowsHide: true }) || '{}');
 }
 
-function start(route) {
-  const options = ['--data-dir', data, '--legacy-dir', old];
+function start(route, directory = data, environment = env) {
+  const options = ['--data-dir', directory, '--legacy-dir', old];
   if (route) options.push(route);
-  const child = spawn(application, options, { env, windowsHide: true, stdio: 'ignore' });
+  const child = spawn(application, options, { env: environment, windowsHide: true, stdio: 'ignore' });
   children.push(child);
   child.on('error', console.error);
   return child;
@@ -92,6 +93,29 @@ async function connect() {
     return result.result.value;
   }
   return { socket, send, evaluate };
+}
+
+async function verifyWebView2(session) {
+  const { product } = await session.send('Browser.getVersion');
+  assert.match(product, /^(?:Chrome|Edg)\/[\d.]+$/);
+  assert.equal(await session.evaluate('typeof window.chrome?.webview?.postMessage'), 'function',
+    'The packaged page must run inside the native WebView2 host.');
+  return product;
+}
+
+async function verifyWebView2Failure(name, environment) {
+  const directory = join(root, 'library-' + name);
+  const child = start(null, directory, environment);
+  const exit = once(child, 'exit');
+  const observed = await retry(() => {
+    const result = shell('startup-error', [String(child.pid)]);
+    return result.dialog && result;
+  }, 'Packaged app did not present its native WebView2 repair prompt for ' + name + '.');
+  assert.equal(observed.webview2Repair, true, 'The native startup message did not identify the missing x64 WebView2 Runtime.');
+  const stopped = await Promise.race([exit, delay(10000, null, { ref: false })]);
+  assert.equal(stopped?.[0], 1, 'The isolated startup failure must exit after its native prompt closes.');
+  await assert.rejects(readdir(directory), { code: 'ENOENT' });
+  return { nativeRepairPrompt: true, exitCode: 1, dataDirectoryAbsent: true };
 }
 
 let browser;
@@ -261,11 +285,18 @@ async function verifyLocalInbox() {
 try {
   const oldVisit = JSON.parse(execFileSync(python, ['-B', sourceFile('./make-legacy-fixture.py'), old],
     { cwd: sourceFile('..'), encoding: 'utf8', windowsHide: true }));
+  const missingWebView2 = await verifyWebView2Failure('missing-runtime', noRuntime);
+  const invalidProfile = join(root, 'profile-is-a-file');
+  await writeFile(invalidProfile, 'fixture');
+  const failedWebView2Initialization = await verifyWebView2Failure('invalid-profile',
+    { ...env, WEBVIEW2_USER_DATA_FOLDER: invalidProfile });
+  assert.equal(await readFile(invalidProfile, 'utf8'), 'fixture');
   await writeFile(ticket, '合成行程车票，测试编号 RAIL-430');
   const oldBefore = await readFile(join(old, 'footprints.sqlite'));
   const child = start();
   browser = await connect();
   await text('#content', '还没有行程');
+  const webview2Product = await verifyWebView2(browser);
   assert(await browser.evaluate('document.querySelector(".brand img").naturalWidth > 0'));
   await browser.send('Network.enable');
   await browser.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
@@ -416,6 +447,7 @@ try {
   assert(!shell('widget').visible);
   const restarted = start('gaoxingcheng://footprints/train');
   browser = await connect();
+  await verifyWebView2(browser);
   await text('h1', '旅行列车');
   await element('#train-progress');
   assert.equal(JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).travelTrain.journey.id, trainBeforeRestart.journey.id);
@@ -442,7 +474,7 @@ try {
   const inbox = await verifyLocalInbox();
   shell('exit');
   assert.equal((await once(restarted, 'exit'))[0], 0);
-  const preflight = start('--verify-rhythm-handoff');
+  const preflight = start('--verify-rhythm-handoff', data, noRuntime);
   assert.equal((await once(preflight, 'exit'))[0], 0);
   const receipt = JSON.parse(await readFile(join(data, 'footprints-windows-handoff-v2.json'), 'utf8'));
   assert.equal(receipt.sourceEvidence, "sqlite");
@@ -452,7 +484,8 @@ try {
   assert.equal(verified.trips[0].items.length, 2);
   assert.equal(verified.imports.rhythmWindows.counts.photos, 3);
   assert.equal(verified.footprints.filter(visit => visit.tripId).length, 2);
-  console.log(JSON.stringify({ offline: true, transport: 1, lodging: 1, footprints: 5, legacyPhotos: 3,
+  console.log(JSON.stringify({ offline: true, webview2Product, missingWebView2, failedWebView2Initialization,
+    transport: 1, lodging: 1, footprints: 5, legacyPhotos: 3,
     tray: true, dpi: current.dpi, windowIcons: current.icons, restart: true, failureRepaired: true,
     originalSourceId: historical.legacy.sourceId, visibleId: historical.id, tripLinkAfterRestart: true,
     legacyViewer: pixels, route: 'gaoxingcheng://footprints', planner, inbox,

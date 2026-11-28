@@ -13,10 +13,11 @@
     "normal_launch_verified"
   ],
   "archiveOnlyRejectedByGate": true,
+  "headlessVersionExitCodeWithRuntimeUnavailable": 0,
   "frozenPreflightExitCode": 0,
   "oldVisits": 4,
   "oldAssets": 3,
-  "windowsExeSHA256": "ac0ea56629d37fb0502412706b355cf4a361d1eb592c54dcdd2fa7043280f098",
-  "windowsMSISHA256": "eb2c5eca56f192cab2040cea112f4d24144a421337f921db15d51d51a4db31ff",
+  "windowsExeSHA256": "7aba598b7be8a94b72c330366d0e6bc746baa5c60de7bf3ea51b795949164099",
+  "windowsMSISHA256": "75a9663a7434f77823f7a3eaa9a6b2ea63bcb8fa1ae01ebad882c50779658060",
   "cleanupModelSHA256": "cb0df4793c4bbd685913da55bb0b0701e95a1d113c8457e18a9b223716b4b022"
 }

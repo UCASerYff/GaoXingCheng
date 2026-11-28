@@ -36,7 +36,8 @@
 
 ## Windows 本地结果
 
-- Windows 23 项 Python 回归和 15 项共享逻辑回归通过。原 SQLite、WAL 和照片摘要在合成迁入前后保持一致。包含已提交但未写回主库的 WAL、同源重试、一次奖励、两边进度冲突、旧 v1 和归档回执的预检拒绝。
+- Windows 34 项 Python 回归和 15 项共享逻辑回归通过。原 SQLite、WAL 和照片摘要在合成迁入前后保持一致。包含已提交但未写回主库的 WAL、同源重试、一次奖励、两边进度冲突、旧 v1 和归档回执的预检拒绝。
+- 冻结 EXE 内只有 WinForms 和 Edge Chromium 后端、单份 x64 WebView2 Loader。实际桌面运行 Edge `158.0.4370.45`。隔离模拟找不到 Runtime 或控件初始化失败均显示原生修复提示，以退出码 1 退出，资料目录未创建。无 Runtime 的只读交接命令正常退出。[冻结载荷检查](Windows-1.03-webview2.json)
 - 实际生成的 v2 回执已由 Windows 冻结 EXE 和搞节奏迁出端的隔离门禁模型读取。模型覆盖正式 Release 摘要、载荷和登记证据、按实际状态验签，以及拒绝仅有归档的回执。[收发核验证据](Windows-1.03-receipt-interop.json)
 - 冻结 EXE 在 150% Windows 桌面通过真实 WebView2、路线冷启动与已有实例、3D 发车和车厢、重启续跑、原生地图小组件及退出。历史 HEIC 和 PNG 打开后仍保持原图摘要。[桌面记录](Windows-1.03-desktop.json) · [合成列车画面](Windows-1.03-train.png)
 - 通过 MSI 静态校验和 1.02+3 → 1.03+4 的隔离升级及卸载。隔离数据完整保留。[包校验](Windows-1.03-package.json) · [隔离升级](Windows-1.03-msi-upgrade.json)

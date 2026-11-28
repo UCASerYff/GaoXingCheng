@@ -6,12 +6,14 @@ import argparse
 import base64
 import ctypes as c
 import hashlib
+from importlib.util import find_spec
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import shutil
 import sys
 import tempfile
+from threading import Event
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -34,6 +36,78 @@ SAFE_PREVIEW = {".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".md", ".png"
                 ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".tif", ".tiff", ".mp4", ".mov"}
 IN_APP_PHOTOS = {".heic", ".heif", ".png"}
 TRAIN_ART = {"materials": "WorldMaterialsV357.webp", "meadow": "EstateMeadowV352.webp", "foliage": "FoliageV357.webp"}
+WEBVIEW2_LOADER = Path("lib", "runtimes", "win-x64", "native", "WebView2Loader.dll")
+WEBVIEW2_ERROR = "无法启动搞行程。请安装或修复 Microsoft Edge WebView2 Evergreen Runtime（x64），然后重新打开应用。"
+MSHTML_BACKEND = "webview.platforms.mshtml"
+
+
+class WebView2Unavailable(RuntimeError):
+    pass
+
+
+def installed_webview2_version(loader_path: Path) -> str:
+    """Query the SDK loader rather than inferring availability from registry keys."""
+    try:
+        probe = c.WinDLL(str(loader_path)).GetAvailableCoreWebView2BrowserVersionString
+        probe.argtypes = (c.c_wchar_p, c.POINTER(c.c_void_p))
+        probe.restype = c.c_long
+        release = c.WinDLL("ole32").CoTaskMemFree
+        release.argtypes = (c.c_void_p,)
+        release.restype = None
+    except (OSError, AttributeError):
+        raise WebView2Unavailable("搞行程的 WebView2 Loader 无法读取。请重新安装完整的 Windows 安装包。") from None
+
+    version = c.c_void_p()
+    try:
+        if probe(None, c.byref(version)) < 0 or not version.value:
+            raise WebView2Unavailable(WEBVIEW2_ERROR)
+        return c.wstring_at(version).strip()
+    finally:
+        if version.value:
+            release(version)
+
+
+def require_webview2():
+    if getattr(sys, "frozen", False):
+        package = Path(sys._MEIPASS) / "webview"
+    else:
+        spec = find_spec("webview")
+        if spec is None or spec.origin is None:
+            raise WebView2Unavailable("无法读取搞行程的 Windows 界面依赖。请重新安装完整的 Windows 安装包。")
+        package = Path(spec.origin).parent
+    loader_path = package / WEBVIEW2_LOADER
+    if not installed_webview2_version(loader_path):
+        raise WebView2Unavailable(WEBVIEW2_ERROR)
+
+    try:
+        import webview
+        from webview import util
+        from webview.guilib import initialize
+
+        # pywebview 6.1 still tries MSHTML when its WinForms Edge detection fails, even with a forced GUI.
+        platforms = sys.modules.get("webview.platforms")
+        if sys.modules.get(MSHTML_BACKEND) is not None or getattr(platforms, "mshtml", None) is not None:
+            raise WebView2Unavailable(WEBVIEW2_ERROR)
+        sys.modules[MSHTML_BACKEND] = None
+
+        resolve = util.interop_dll_path
+
+        def resolve_edge_path(name):
+            # pywebview 6.1 probes all three directories when importing its Edge backend.
+            if name in ("win-arm64", "win-x86"):
+                return str(loader_path.parent)
+            return resolve(name)
+
+        util.interop_dll_path = resolve_edge_path
+        try:
+            backend = initialize("edgechromium")
+        finally:
+            util.interop_dll_path = resolve
+    except Exception:
+        raise WebView2Unavailable(WEBVIEW2_ERROR) from None
+    if getattr(backend, "renderer", None) != "edgechromium":
+        raise WebView2Unavailable(WEBVIEW2_ERROR)
+    return webview
 
 
 def error(message: str):
@@ -180,6 +254,9 @@ class Desktop:
         self.stopping = False
         self.waiting_for_save = 0
         self.hwnd = None
+        self.bridge = bridge
+        self.runtime_ready = Event()
+        self.startup_failed = True
         self.icons = native.WindowIcons(icon)
         self.widget = FootprintWidget(bridge.library, entry.with_name("footprint-atlas-data.js"), icon,
                                       lambda scope: self.commands.put("footprints-" + scope))
@@ -187,14 +264,47 @@ class Desktop:
         bridge.train_art = entry.with_name("train-art")
         self.tray = native.Tray(instance.name, icon, self.show, self.request_exit, self.widget.show,
                                 lambda: self.commands.put("train"))
-        self.window = webview.create_window(f"{native.APP_NAME} V{version}", entry.as_uri(), js_api=bridge,
+        self.window = webview.create_window(f"{native.APP_NAME} V{version}", entry.as_uri(), hidden=True,
                                             width=1210, height=795, min_size=(660, 470),
                                             background_color="#fbfaf7", text_select=True)
         bridge.window = self.window
         self.window.events.closing += self.closing
-        self.window.expose(self.flush_result)
+        self.window.events.before_show += self._watch_runtime
         if command != "show":
             self.commands.put(command)
+
+    def _watch_runtime(self):
+        try:
+            browser = self.window.native.webview
+            browser.CoreWebView2InitializationCompleted += self._runtime_initialized
+            if browser.CoreWebView2 is not None:
+                self._finish_startup(True)
+        except Exception:
+            self._finish_startup(False)
+
+    def _runtime_initialized(self, _sender, event):
+        self._finish_startup(bool(event.IsSuccess))
+
+    def _finish_startup(self, success):
+        if self.stopping or self.runtime_ready.is_set():
+            return
+        if success:
+            try:
+                self.window.expose(self.bridge.dispatch, self.flush_result)
+            except Exception:
+                success = False
+        self.startup_failed = not success
+        self.runtime_ready.set()
+
+    def _abort_startup(self):
+        self.stopping = True
+        if self.window.native is None:
+            return
+        browser = self.window.native.browser
+        if browser.webview.CoreWebView2 is None:
+            # pywebview 6.1's private-mode teardown requires a browser process. The failed profile is already temporary.
+            browser.clear_user_data = lambda: None
+        self.window.destroy()
 
     def show(self, code=0):
         if 0 <= code < len(ROUTES):
@@ -237,7 +347,10 @@ class Desktop:
             self._finish_exit("failed")
 
     def run(self):
-        self.window.events.shown.wait()
+        if not self.window.events.shown.wait(20) or not self.runtime_ready.wait(20) or self.startup_failed:
+            self._abort_startup()
+            return
+        self.window.show()
         self.hwnd = int(self.window.native.Handle.ToInt64())
         self.icons.refresh(self.hwnd)
         self.tray.start()
@@ -301,7 +414,11 @@ def main():
         if instance.existing:
             return 0 if instance.activate(ROUTES.index(command)) else 1
         native.set_process_identity()
-        import webview
+        try:
+            webview = require_webview2()
+        except WebView2Unavailable as failure:
+            error(str(failure))
+            return 1
 
         webview.settings["ALLOW_FILE_URLS"] = True
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
@@ -321,6 +438,9 @@ def main():
                     desktop.tray.close()
                 desktop.widget.close()
                 desktop.icons.close()
+            if desktop.startup_failed:
+                error(WEBVIEW2_ERROR)
+                return 1
         return 0
     finally:
         instance.close()

@@ -26,6 +26,12 @@ class Notification(c.Structure):
     _fields_ = [("size", w.DWORD), ("window", w.HWND), ("id", w.UINT), ("guid", c.c_ubyte * 16)]
 
 
+class ProcessEntry(c.Structure):
+    _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", c.c_size_t),
+                ("module", w.DWORD), ("threads", w.DWORD), ("parent", w.DWORD), ("priority", w.LONG),
+                ("flags", w.DWORD), ("exe", w.WCHAR * 260)]
+
+
 class BitmapHeader(c.Structure):
     _fields_ = [("size", w.DWORD), ("width", w.LONG), ("height", w.LONG), ("planes", w.WORD),
                 ("bits", w.WORD), ("compression", w.DWORD), ("image_size", w.DWORD),
@@ -97,7 +103,10 @@ def inspect_tray_icon() -> dict:
         return result
 
     native.notify = inspect
-    tray = native.Tray(native.APP_ID + ".Acceptance." + str(os.getpid()), ARTWORK, lambda: None, lambda: None)
+    def noop():
+        pass
+
+    tray = native.Tray(native.APP_ID + ".Acceptance." + str(os.getpid()), ARTWORK, noop, noop, noop, noop)
     try:
         tray.start()
         assert tray.active and captured
@@ -138,11 +147,82 @@ def inspect_shell_source(path: Path) -> dict:
     return frames
 
 
+def synthetic_process_tree(root_pid):
+    create = native.bind(native.kernel, "CreateToolhelp32Snapshot", w.HANDLE, w.DWORD, w.DWORD)
+    first = native.bind(native.kernel, "Process32FirstW", w.BOOL, w.HANDLE, c.POINTER(ProcessEntry))
+    following = native.bind(native.kernel, "Process32NextW", w.BOOL, w.HANDLE, c.POINTER(ProcessEntry))
+    close = native.bind(native.kernel, "CloseHandle", w.BOOL, w.HANDLE)
+    snapshot = create(2, 0)  # TH32CS_SNAPPROCESS
+    if not snapshot or snapshot == c.c_void_p(-1).value:
+        raise c.WinError(c.get_last_error())
+    parents = {}
+    entry = ProcessEntry(size=c.sizeof(ProcessEntry))
+    try:
+        available = first(snapshot, c.byref(entry))
+        while available:
+            parents[entry.pid] = entry.parent
+            available = following(snapshot, c.byref(entry))
+    finally:
+        close(snapshot)
+    descendants = {root_pid}
+    remaining = dict(parents)
+    while children := {pid for pid, parent in remaining.items() if parent in descendants}:
+        descendants.update(children)
+        for pid in children:
+            del remaining[pid]
+    return descendants
+
+
+def inspect_startup_error(root_pid):
+    descendants = synthetic_process_tree(root_pid)
+    owner = native.bind(native.user, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
+    visible = native.bind(native.user, "IsWindowVisible", w.BOOL, w.HWND)
+    window_class = native.bind(native.user, "GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
+    title_of = native.bind(native.user, "GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
+    callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    enum_windows = native.bind(native.user, "EnumWindows", w.BOOL, callback, w.LPARAM)
+    enum_children = native.bind(native.user, "EnumChildWindows", w.BOOL, w.HWND, callback, w.LPARAM)
+    dialogs = []
+    messages = []
+
+    @callback
+    def find_dialog(hwnd, _):
+        pid = w.DWORD()
+        owner(hwnd, c.byref(pid))
+        if pid.value in descendants and visible(hwnd):
+            classname, title = c.create_unicode_buffer(64), c.create_unicode_buffer(128)
+            window_class(hwnd, classname, len(classname))
+            title_of(hwnd, title, len(title))
+            if classname.value == "#32770" and title.value == native.APP_NAME:
+                dialogs.append(hwnd)
+        return True
+
+    @callback
+    def read_message(hwnd, _):
+        classname = c.create_unicode_buffer(64)
+        window_class(hwnd, classname, len(classname))
+        if classname.value == "Static":
+            message = c.create_unicode_buffer(1024)
+            native.send(hwnd, 0x000D, len(message), c.addressof(message), 0x22, 2000, None)  # WM_GETTEXT
+            messages.append(message.value)
+        return True
+
+    enum_windows(find_dialog, 0)
+    if len(dialogs) != 1:
+        return {}
+    prompt = dialogs[0]
+    enum_children(prompt, read_message, 0)
+    text = " ".join(messages)
+    if not native.post(prompt, native.WM_CLOSE, 0, 0):
+        raise c.WinError(c.get_last_error())
+    return {"dialog": True, "webview2Repair": all(part in text for part in ("WebView2", "x64", "修复"))}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("command", choices=("probe", "close", "open-from-tray", "exit", "tray-icon", "icon-source", "file",
-                                            "widget", "close-widget"))
+                                            "widget", "close-widget", "startup-error"))
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
     native.set_process_identity()
@@ -151,6 +231,9 @@ def main():
         return
     if args.command == "icon-source":
         print(json.dumps(inspect_shell_source(args.directory.resolve())))
+        return
+    if args.command == "startup-error":
+        print(json.dumps(inspect_startup_error(int(args.filename))))
         return
     identity = hashlib.sha256(os.path.normcase(str(args.directory.resolve())).encode("utf-8")).hexdigest()[:24]
     name = native.APP_ID + "." + identity

@@ -41,7 +41,7 @@
   "native_pixel_match": true,
   "dpi_awareness": "PerMonitorV2",
   "msi_name": "GaoXingCheng-Windows-1.03-build4-x64.msi",
-  "msi_sha256": "eb2c5eca56f192cab2040cea112f4d24144a421337f921db15d51d51a4db31ff",
-  "exe_sha256": "ac0ea56629d37fb0502412706b355cf4a361d1eb592c54dcdd2fa7043280f098",
+  "msi_sha256": "75a9663a7434f77823f7a3eaa9a6b2ea63bcb8fa1ae01ebad882c50779658060",
+  "exe_sha256": "7aba598b7be8a94b72c330366d0e6bc746baa5c60de7bf3ea51b795949164099",
   "payload_matches": true
 }
