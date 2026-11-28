@@ -50,7 +50,7 @@ check_version() {
 
 check_signature() {
     local app=$1 details entitlements
-    /usr/bin/codesign --verify --strict --test-requirement "$requirement" "$app"
+    /usr/bin/codesign --verify --strict --test-requirement "=$requirement" "$app"
     details=$(/usr/bin/codesign -dvv "$app" 2>&1)
     entitlements=$(/usr/bin/codesign -d --entitlements :- "$app" 2>/dev/null)
     grep -Fxq "TeamIdentifier=$team_id" <<< "$details" && grep -q '^Authority=Apple Development:' <<< "$details" ||
