@@ -72,23 +72,22 @@ def checksum(path: Path) -> str:
 
 
 def rows(database, table: str, fields: str, integers=()) -> list[tuple]:
-    columns = ", ".join("[" + field + "]" for field in fields.split())
-    # Windows Installer uses backtick quoting for reserved column names.
-    columns = columns.replace("[", chr(96)).replace("]", chr(96))
-    view = database.OpenView("SELECT " + columns + " FROM " + chr(96) + table + chr(96))
+    names = fields.split()
+    columns = ", ".join(f"`{field}`" for field in names)
+    view = database.OpenView(f"SELECT {columns} FROM `{table}`")
     try:
         view.Execute(None)
         output = []
         while record := view.Fetch():
             output.append(tuple(record.GetInteger(index) if index in integers else record.GetString(index)
-                                for index in range(1, len(fields.split()) + 1)))
+                                for index in range(1, len(names) + 1)))
         return output
     finally:
         view.Close()
 
 
 def execute(database, query: str, *values) -> None:
-    view = database.OpenView(query.replace("@", chr(96)))
+    view = database.OpenView(query)
     try:
         params = msilib.CreateRecord(len(values)) if values else None
         for column, value in enumerate(values, 1):
@@ -167,22 +166,22 @@ def clone_package(package: Package, output: Path, namespace: uuid.UUID) -> tuple
         canonical = guid(uuid.UUID(original))
         require(original == canonical, "Unexpected MSI component identity.")
         replacement = guid(uuid.uuid5(namespace, name + canonical))
-        execute(database, "UPDATE @Component@ SET @ComponentId@=?, @Condition@=? WHERE @Component@=?",
+        execute(database, "UPDATE `Component` SET `ComponentId`=?, `Condition`=? WHERE `Component`=?",
                 replacement, None if name == "ApplicationFiles" else "0", name)
-    execute(database, "UPDATE @Directory@ SET @DefaultDir@=? WHERE @Directory@='INSTALLFOLDER'",
+    execute(database, "UPDATE `Directory` SET `DefaultDir`=? WHERE `Directory`='INSTALLFOLDER'",
             "GaoXingCheng.MSIProbe." + namespace.hex)
-    execute(database, "UPDATE @RegLocator@ SET @Key@=? WHERE @Signature_@='PreviousLocation'", disposable_key)
-    execute(database, "UPDATE @Registry@ SET @Key@=? WHERE @Key@=?", disposable_key, STATE_KEY)
+    execute(database, "UPDATE `RegLocator` SET `Key`=? WHERE `Signature_`='PreviousLocation'", disposable_key)
+    execute(database, "UPDATE `Registry` SET `Key`=? WHERE `Key`=?", disposable_key, STATE_KEY)
     for name, value in {"ProductCode": product, "UpgradeCode": family, "ProductName": "GaoXingCheng MSI probe"}.items():
-        execute(database, "UPDATE @Property@ SET @Value@=? WHERE @Property@=?", value, name)
+        execute(database, "UPDATE `Property` SET `Value`=? WHERE `Property`=?", value, name)
 
     upgrades = rows(database, "Upgrade", UPGRADE_FIELDS, (5,))
     require(len(upgrades) == 2 and {row[0] for row in upgrades} == {FAMILY} and
             {row[-1] for row in upgrades} == {"WIX_UPGRADE_DETECTED", "WIX_DOWNGRADE_DETECTED"}, "Unexpected upgrade family.")
-    columns = ", ".join("@" + name + "@" for name in UPGRADE_FIELDS.split())
-    execute(database, "DELETE FROM @Upgrade@")
+    columns = ", ".join(f"`{name}`" for name in UPGRADE_FIELDS.split())
+    execute(database, "DELETE FROM `Upgrade`")
     for row in upgrades:
-        execute(database, "INSERT INTO @Upgrade@ (" + columns + ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+        execute(database, "INSERT INTO `Upgrade` (" + columns + ") VALUES (?, ?, ?, ?, ?, ?, ?)",
                 family, *(None if value == "" else value for value in row[1:]))
     summary = database.GetSummaryInformation(1)
     summary.SetProperty(msilib.PID_REVNUMBER, package_id)
@@ -340,8 +339,10 @@ def test_upgrade(previous: Package, candidate: Package, prepare_only: bool = Fal
 
         model, attachment = seed_library(profile)
         original = model.read_bytes(), attachment.read_bytes()
-        assert_unchanged = lambda: require((model.read_bytes(), attachment.read_bytes()) == original,
-                                           "The installer modified synthetic business data.")
+        def assert_unchanged():
+            require((model.read_bytes(), attachment.read_bytes()) == original,
+                    "The installer modified synthetic business data.")
+
         binary = install / APP
         try:
             run_msi(root, "/i", str(before_msi), "install-previous", install)

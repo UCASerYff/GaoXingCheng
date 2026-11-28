@@ -78,6 +78,8 @@ test("copying a checklist or saved template preserves groups, resets checks, and
   ] });
   const oldTemplate = { id: "saved", title: "下一站", rows: [{ id: "template-a", text: "确认酒店", group: "住宿" }] };
   const library = { trips: [source], checklistTemplates: [oldTemplate] };
+  assert.equal(Object.keys(planner.checklistSourceOptions(library))[0], "");
+  assert.deepEqual(planner.checklistCopy(library, "", [], () => assert.fail("No row expected")), []);
   let number = 0;
   const ids = () => "new-" + (++number);
   assert.deepEqual(planner.checklistCopy(library, "trip:old",

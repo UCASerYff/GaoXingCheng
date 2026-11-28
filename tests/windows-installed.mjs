@@ -149,6 +149,113 @@ async function verifyPhoto(id, name, dimensions) {
   return { name, ...pixels, sha256: attachment.sha256 };
 }
 
+async function verifyPlanner() {
+  if (!await browser.evaluate('Boolean(window.GaoPlanner && document.querySelector("[data-page=today]"))')) return null;
+  await browser.evaluate('window.acceptanceClock = Date.now; Date.now = () => Date.parse("2026-11-29T00:40:00Z")');
+  try {
+    await click('[data-page=today]');
+    await text('#planner-today', '机场快线车票');
+    await text('#planner-countdown', '10 分钟');
+    await text('#planner-today', 'RAIL-430');
+    await text('#planner-today', '车票.txt');
+    await click('#planner-today [data-action=planner-jump]');
+  } finally {
+    await browser.evaluate('Date.now = window.acceptanceClock; delete window.acceptanceClock');
+  }
+  await text('.timeline-item.highlight', '机场快线车票');
+  await click('.timeline-item.highlight [data-action=planner-shift-open]');
+  await fill('#f-shiftMinutes', '120');
+  await click('[data-action=planner-shift-preview]');
+  await text('#planner-shift-review', '2 项安排将调整');
+  await text('#planner-shift-review', '11:50');
+  const prior = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
+  assert.equal(prior.trips[0].items[0].startTime, '09:50', 'Preview must not write the library.');
+  await click('[data-action=planner-shift-commit]');
+  await text('.timeline-item.highlight .timeline-time', '11:50');
+  const adjusted = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
+  assert.equal(adjusted.trips[0].items[0].endTime, '20:45');
+  assert.equal(adjusted.trips[0].items[1].startTime, '22:00');
+
+  const stop = adjusted.trips[0].items[0];
+  await quickSearch('武汉市', '武汉市');
+  await click('.visit.highlight [data-action=edit-visit]');
+  await fill('#f-itemId', stop.id);
+  await save();
+  const linked = JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).footprints.find(row => row.itemId === stop.id);
+  assert(linked?.legacy && linked.tripId === adjusted.trips[0].id);
+  await quickSearch('RAIL-430', '机场快线车票');
+  const day = await browser.evaluate('[...document.querySelectorAll(".planner-review-day")].find(row => row.innerText.includes("项已到访"))?.textContent');
+  assert.match(day || "", /武汉市/);
+
+  await fill('.check-add input[name=text]', '带讲义');
+  await fill('.check-add input[name=group]', '会议');
+  await click('.check-add button');
+  await text('.planner-check-group', '会议');
+  await text('.planner-check-group', '带讲义');
+  await click('[data-action=planner-template-open]');
+  await fill('#f-templateTitle', '验收行前清单');
+  await click('[data-action=planner-template-save]');
+  await text('#toast', '清单模板已保存');
+  const model = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
+  const template = model.checklistTemplates.find(row => row.title === '验收行前清单');
+  assert(template?.rows?.some(row => row.text === '带讲义' && row.group === '会议'));
+  await click('#new-button');
+  await fields({ title: '复用清单的行程', kind: 'conference', checkSource: 'template:' + template.id });
+  await save();
+  await text('h1', '复用清单的行程');
+  await text('.planner-check-group', '带讲义');
+  const handsOff = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
+  const copied = handsOff.trips.find(row => row.title === '复用清单的行程');
+  assert.equal(copied.checklist.length, 2);
+  assert(copied.checklist.every(row => !row.done));
+  return { todayCountdown: true, previewBeforeWrite: true, adjustedItems: 2, linkedFootprint: true, copiedChecklist: true };
+}
+
+async function verifyLocalInbox() {
+  if (!await browser.evaluate('Boolean(window.GaoInbox && document.querySelector("[data-page=inbox]"))')) return null;
+  const calendar = join(root, '隔离日历.ics');
+  const content = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:disposable-training',
+    'DTSTART;TZID=Asia/Shanghai:20261130T100000', 'DTEND;TZID=Asia/Shanghai:20261130T110000',
+    'SUMMARY:隔离候选培训', 'LOCATION:会议室 24', 'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  await writeFile(calendar, content, 'utf8');
+  await click('[data-page=inbox]');
+  const calendarInput = 'input[data-inbox-file=ics]';
+  await element(calendarInput);
+  const attachCalendar = async () => {
+    const { root: document } = await browser.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await browser.send('DOM.querySelector', { nodeId: document.nodeId, selector: calendarInput });
+    assert(nodeId, 'Missing calendar input.');
+    await browser.send('DOM.setFileInputFiles', { nodeId, files: [calendar] });
+  };
+  await attachCalendar();
+  await text('.inbox-drafts', '隔离候选培训');
+  await attachCalendar();
+  await text('#toast', '跳过 1 项重复草稿');
+  await fill('#inbox-manual', '航班 MU502\n2026年11月29日 08:15\n预订编号 A5X-9T\n地址：浦东机场');
+  await click('form[data-inbox-form=text] button[type=submit]');
+  await text('.inbox-drafts', 'MU502');
+  const contents = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
+  assert.equal(contents.inbox.length, 2);
+  const receipt = contents.inbox.find(row => row.transport === 'MU502');
+  assert.equal(receipt.confirmation, 'A5X-9T');
+  assert.equal(receipt.zone, '');
+  const training = contents.inbox.find(row => row.title === '隔离候选培训');
+  assert.equal(training.zone, 'Asia/Shanghai');
+
+  const review = '.inbox-draft [data-action=inbox-review][data-id="' + training.id + '"]';
+  await click(review);
+  await fields({ target: 'new', newTitle: '从本地日历合入的行程' });
+  await save();
+  await text('h1', '从本地日历合入的行程');
+  await text('.timeline-item.highlight', '隔离候选培训');
+  const state = JSON.parse(await readFile(join(data, 'library.json'), 'utf8'));
+  assert.equal(state.inbox.length, 1);
+  assert.equal(state.trips.at(-1).items[0].address, '会议室 24');
+  return { localCalendar: true, repeatedCalendarDeduplicated: true, orderText: true, confirmedTransfer: true };
+}
+
 try {
   const oldVisit = JSON.parse(execFileSync(python, ['-B', sourceFile('./make-legacy-fixture.py'), old],
     { cwd: sourceFile('..'), encoding: 'utf8', windowsHide: true }));
@@ -276,6 +383,8 @@ try {
   await quickSearch('RAIL-430', '机场快线车票');
   await text('.timeline-item.highlight', '车票.txt');
   assert(await browser.evaluate('document.querySelector("input[data-check]").checked'));
+  const planner = await verifyPlanner();
+  const inbox = await verifyLocalInbox();
   shell('exit');
   assert.equal((await once(restarted, 'exit'))[0], 0);
   assert.deepEqual(await readFile(join(old, 'footprints.sqlite')), oldBefore);
@@ -286,7 +395,7 @@ try {
   console.log(JSON.stringify({ offline: true, transport: 1, lodging: 1, footprints: 5, legacyPhotos: 3,
     tray: true, dpi: current.dpi, windowIcons: current.icons, restart: true, failureRepaired: true,
     originalSourceId: historical.legacy.sourceId, visibleId: historical.id, tripLinkAfterRestart: true,
-    legacyViewer: pixels, route: 'gaoxingcheng://footprints' }));
+    legacyViewer: pixels, route: 'gaoxingcheng://footprints', planner, inbox }));
 } finally {
   for (const socket of sockets) if (socket.readyState === WebSocket.OPEN) socket.close();
   for (const child of children) if (child.exitCode === null) {

@@ -169,7 +169,9 @@ final class LibraryStore {
         let descriptor: JSON = ["name": name, "sha256": sha, "size": bytes.count]
         let url = try attachmentPath(descriptor)
         let files = FileManager.default
-        try files.createDirectory(at: attachmentDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        if try !Self.exists(attachmentDirectory) {
+            try files.createDirectory(at: attachmentDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
         try Self.requireDirectory(attachmentDirectory)
         if try Self.exists(url) {
             let size = try Self.requireFile(url, limit: Self.maxAttachmentSize, allowEmpty: true)

@@ -5,7 +5,7 @@
   const endpoint = "https://api.openai.com/v1/chat/completions";
   const sourceOptions = { url: "公开链接", image: "本地图片", video: "本地视频", text: "文字或字幕" };
   const choices = {
-    image: "image/jpeg,image/png,image/webp,image/heic,image/heif",
+    image: "image/jpeg,image/png,image/webp",
     video: "video/*,.mp4,.webm,.mov",
     text: ".txt,.md,.vtt,.srt,text/plain,text/vtt",
   };
@@ -281,14 +281,16 @@
         homeZone: item.zone, items: [], checklist: [], notes: "" };
     }
     if (trip.items.some(existing => existing.importKey === original.importKey)) throw new Error("该项目已经合入此行程。");
-    const warnings = window.GaoPlanner?.itemWarnings?.(trip, { ...item, id: finalId }) || [];
+    const candidate = { ...item, id: finalId };
+    const warnings = (window.GaoPlanner.inspectTrip({ ...trip, items: [...trip.items, candidate] }).get(finalId) || [])
+      .filter(hint => hint.kind === "warning").map(hint => hint.text);
     if (warnings.length && !window.confirm(warnings.join("\n") + "\n仍将它加入行程？")) return;
     await env.commit(data => {
       if (target === "new") data.trips.push(trip);
       const destination = data.trips.find(row => row.id === trip.id);
       if (!destination) throw new Error("所选行程已经不存在。");
       if (destination.items.some(row => row.importKey === item.importKey)) throw new Error("该安排已经存在。");
-      destination.items.push({ ...item, id: finalId });
+      destination.items.push(candidate);
       data.inbox = data.inbox.filter(row => row.id !== edit.id);
     });
     env.closeDialog(true);
