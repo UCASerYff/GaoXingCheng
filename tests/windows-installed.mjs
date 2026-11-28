@@ -18,6 +18,7 @@ const ticket = join(root, '车票.txt');
 const exportPath = join(root, '离线行程.txt');
 const children = [];
 const sockets = [];
+const usedProfiles = new Set();
 const sourceFile = name => fileURLToPath(new URL(name, import.meta.url));
 const env = { ...process.env, TMP: root, TEMP: root,
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0 --disable-background-networking' };
@@ -52,19 +53,20 @@ function start(route) {
 async function connect() {
   const target = await retry(async () => {
     for (const entry of await readdir(root)) {
-      if (!entry.startsWith('GaoXingCheng-desktop-')) continue;
+      if (!entry.startsWith('GaoXingCheng-desktop-') || usedProfiles.has(entry)) continue;
       try {
         const active = await readFile(join(root, entry, 'webview', 'EBWebView', 'DevToolsActivePort'), 'utf8');
         const [port] = active.split('\n');
         const response = await fetch('http://127.0.0.1:' + port + '/json/list', { signal: AbortSignal.timeout(700) });
         const selected = (await response.json()).find(page => page.type === 'page' && page.url.endsWith('/app/index.html'));
-        if (selected) return selected;
+        if (selected) return { ...selected, profile: entry };
       } catch { /* WebView2 publishes its debugging port after creating the profile. */ }
     }
   }, 'Packaged WebView2 did not open app/index.html.');
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   sockets.push(socket);
   await once(socket, 'open');
+  usedProfiles.add(target.profile);
   const callbacks = new Map();
   let id = 0;
   socket.addEventListener('message', event => {
@@ -370,7 +372,12 @@ try {
   await retry(() => !shell('probe').window, 'Tray or window remained after exit.');
   const restarted = start('gaoxingcheng://footprints');
   browser = await connect();
-  await text('#content', '5 条记录');
+  try {
+    await text('#content', '5 条记录');
+  } catch (error) {
+    const excerpt = await browser.evaluate('document.querySelector("#content")?.innerText.slice(0, 280)').catch(() => "");
+    throw new Error("Fresh-process route did not show 5 records. Visible content: " + excerpt, { cause: error });
+  }
   await quickSearch('武汉市', '武汉市');
   const historical = JSON.parse(await readFile(join(data, 'library.json'), 'utf8')).footprints.find(row => row.id === oldVisit.id);
   assert.equal(historical.legacy.sourceId, oldVisit.sourceId);

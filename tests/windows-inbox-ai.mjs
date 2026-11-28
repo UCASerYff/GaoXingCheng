@@ -302,6 +302,7 @@ try {
 
   await click('[data-action=inbox-settings]');
   const visionSwitch = '#editor input[name=vision]';
+  await element(visionSwitch);
   assert(await evaluate(q(visionSwitch) + '.checked'));
   await click(visionSwitch);
   await save();
@@ -407,7 +408,8 @@ try {
   assert(!preferencesOnly.equals(beforeClear));
   assert(!preferencesOnly.includes(Buffer.from(fakeKey)));
   await click('[data-action=inbox-settings]');
-  assert(await evaluate('!document.querySelector("[data-action=inbox-ai-clear]")'));
+  await retry(() => evaluate('document.querySelector("#dialog").open && ' +
+    '!document.querySelector("[data-action=inbox-ai-clear]")'), 'Cleared settings did not reopen without the delete action.');
   await click('[data-action=close-dialog]');
 
   console.log(JSON.stringify({
