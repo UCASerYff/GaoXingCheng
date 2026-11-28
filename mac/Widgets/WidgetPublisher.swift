@@ -178,12 +178,8 @@ private struct FootprintWidgetAtlas {
     private let maps: [String: Map]
 
     init(resources: URL) throws {
-        let file = resources.appendingPathComponent("app/footprint-atlas-data.js")
-        let contents = try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = "globalThis.GaoFootprintAtlas = "
-        guard contents.hasPrefix(prefix), contents.hasSuffix(";") else { throw CocoaError(.fileReadCorruptFile) }
-        let data = Data(contents.dropFirst(prefix.count).dropLast().utf8)
-        let source = try JSONDecoder().decode(Source.self, from: data)
+        let file = resources.appendingPathComponent("Geography.json")
+        let source = try JSONDecoder().decode(Source.self, from: Data(contentsOf: file))
         maps = ["world": Self.compile(source.world, scope: "world"), "china": Self.compile(source.china, scope: "china")]
     }
 
