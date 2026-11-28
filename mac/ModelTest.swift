@@ -201,6 +201,12 @@ struct ModelTest {
         let initial = try fixtureTrain(photoID: photoID)
         let now = Date(timeIntervalSinceReferenceDate: 700_000_200)
         let initialState = try TrainTransfer.decode(initial)
+        try check(initial["lastCruiseAt"] is String
+                  && (initial["journey"] as? JSON)?["startedAt"] is String
+                  && (initial["journey"] as? JSON)?["arrivesAt"] is String, "v4.13 SQLite dates are ISO-8601 strings")
+        try check(initialState.journey?.startedAt == Date(timeIntervalSinceReferenceDate: 700_000_050)
+                  && initialState.journey?.arrivesAt == Date(timeIntervalSinceReferenceDate: 700_000_180)
+                  && initialState.lastCruiseAt == initialState.journey?.startedAt, "preserve all official v4.13 train timestamps")
         do {
             let store = try LibraryStore(directory: directory)
             _ = try source.importInto(store)
@@ -219,12 +225,14 @@ struct ModelTest {
             let proof = try JSONSerialization.jsonObject(with: Data(contentsOf: proofFile)) as? JSON
             try check(proof?["sourceEvidence"] as? String == "verified-import", "v1 raw archive can seed a train without the old app")
             try check(proof?["sourcePath"] is NSNull, "archive-only receipt does not claim an SQLite source")
+            try check(try (proof?["train"] as? JSON)?["sourceSHA256"] as? String == TrainTransfer.hash(initial),
+                      "archive receipt hashes the original ISO strings")
             try check(try Data(contentsOf: priorFile) == priorReceipt, "v1 handoff receipt was overwritten")
             let settled = try TravelTrainSnapshot.load(store, action: .finish(autoTour: false), now: now)
             try check(settled.journal.train.materials == initialState.materials + 3 && settled.journal.train.cruiseCount == 8,
                       "gains one claimed arrival reward")
             try check(settled.journal.train.journey?.completed == true && settled.journal.train.currentStation?.id == "cn-110000",
-                      "arrived from original Cocoa timestamps and City snapshots")
+                      "arrived from original v4.13 ISO timestamps and City snapshots")
             _ = try source.importInto(store)
             let second = try TravelTrainSnapshot.load(store, action: .refresh, now: now)
             try check(second.journal.train == settled.journal.train, "duplicate import or poll charged the old trip again")
@@ -232,9 +240,18 @@ struct ModelTest {
             try source.prepareHandoff(store)
             let retained = try JSONSerialization.jsonObject(with: Data(contentsOf: proofFile)) as? JSON
             try check((retained?["train"] as? JSON)?["outcome"] as? String == "retained", "retains receiver changes in the proof")
+            try check(try (retained?["train"] as? JSON)?["sourceSHA256"] as? String == TrainTransfer.hash(initial),
+                      "receiver gameplay and reimport preserve the ISO source evidence")
         }
         let reopened = try LibraryStore(directory: directory)
         let beforeConflict = try TrainTransfer.decode(reopened.read()[TrainTransfer.stateKey])
+        let arrivalAfterRestart = try TravelTrainSnapshot.load(reopened, action: .refresh, now: now).journal.train
+        try check(arrivalAfterRestart.journey?.startedAt == initialState.journey?.startedAt
+                  && arrivalAfterRestart.journey?.arrivesAt == initialState.journey?.arrivesAt
+                  && arrivalAfterRestart.journey?.completed == true
+                  && arrivalAfterRestart.materials == initialState.materials + 3
+                  && arrivalAfterRestart.cruiseCount == initialState.cruiseCount + 1,
+                  "reopening preserves the v4.13 journey and does not award it again")
         var changed = initial
         changed["materials"] = 32
         try writeTrain(changed, in: source.database)
@@ -244,6 +261,43 @@ struct ModelTest {
         try check(try TrainTransfer.decode(reopened.read()[TrainTransfer.stateKey]) == beforeConflict,
                   "divergent train overwrote receiver progress")
         try expectError("divergent trains cannot create a new success receipt") { try source.prepareHandoff(reopened) }
+        try writeTrain(initial, in: source.database)
+        try verifyTrainDateVariants(initial, source: source, root: root)
+    }
+
+    private static func verifyTrainDateVariants(_ initial: JSON, source: RhythmFootprints, root: URL) throws {
+        let departure = 700_000_050.125
+        let arrival = 700_000_180.75
+        let departed = Date(timeIntervalSinceReferenceDate: departure)
+        let arrived = Date(timeIntervalSinceReferenceDate: arrival)
+        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let variants: [(String, Any, Any)] = [
+            ("cocoa", departure, arrival),
+            ("fractional-iso", format.format(departed), format.format(arrived)),
+        ]
+        for (name, start, finish) in variants {
+            var raw = initial
+            var journey = initial["journey"] as? JSON ?? [:]
+            journey["startedAt"] = start
+            journey["arrivesAt"] = finish
+            raw["journey"] = journey
+            raw["lastCruiseAt"] = start
+            try writeTrain(raw, in: source.database)
+            let before = try Data(contentsOf: source.database)
+            let store = try LibraryStore(directory: root.appendingPathComponent("train-" + name, isDirectory: true))
+            _ = try source.importInto(store)
+            let saved = try store.read()[TrainTransfer.stateKey]
+            let state = try TrainTransfer.decode(saved)
+            try check(state.lastCruiseAt == departed && state.journey?.startedAt == departed &&
+                      state.journey?.arrivesAt == arrived, "exact timestamp compatibility for " + name)
+            try check(try TrainTransfer.hash(saved ?? [:]) == TrainTransfer.hash(raw), "keeps raw storage for " + name)
+            try source.prepareHandoff(store)
+            let file = store.directory.appendingPathComponent(RhythmFootprints.handoffFilename)
+            let receipt = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSON
+            try check(try (receipt?["train"] as? JSON)?["sourceSHA256"] as? String == TrainTransfer.hash(raw),
+                      "keeps the raw source hash for " + name)
+            try check(try Data(contentsOf: source.database) == before, "import writes no old bytes for " + name)
+        }
         try writeTrain(initial, in: source.database)
     }
 
@@ -300,6 +354,9 @@ struct ModelTest {
         try expectError("invalid train fields cannot produce an empty substitute") {
             _ = try TrainTransfer.importTrain(["materials": "broken"], into: &staged)
         }
+        try expectError("invalid timestamps cannot produce an empty substitute") {
+            _ = try TrainTransfer.importTrain(["lastCruiseAt": "invalid"], into: &staged)
+        }
         _ = try TrainTransfer.importTrain(JSON(), into: &staged)
         let proof = try TrainTransfer.proof(JSON(), in: staged)
         try check(proof["sourceSHA256"] is String && proof["outcome"] as? String == "seeded", "explicit empty train still authenticates as a source object")
@@ -342,14 +399,20 @@ struct ModelTest {
         train.claimedPhotoIDs = [photoID]
         train.claimedTripIDs = ["t-fixture"]
         train.claimedNoteIDs = ["Day"]
-        train.lastCruiseAt = Date(timeIntervalSinceReferenceDate: 700_000_050.5)
+        train.lastCruiseAt = Date(timeIntervalSinceReferenceDate: 700_000_050)
         train.cruiseCount = 7
         train.currentStation = origin
         train.routeCityID = destination.id
         train.journey = TrainJourney(id: id, origin: origin, destination: destination,
-                                     startedAt: Date(timeIntervalSinceReferenceDate: 700_000_050.5),
-                                     arrivesAt: Date(timeIntervalSinceReferenceDate: 700_000_180.5), reward: 3)
-        var raw = try TrainTransfer.encode(train)
+                                     startedAt: Date(timeIntervalSinceReferenceDate: 700_000_050),
+                                     arrivesAt: Date(timeIntervalSinceReferenceDate: 700_000_180), reward: 3)
+        // Match the released GaoJieZou Mac repository's encoder for the SQLite meta/main row.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard var raw = try JSONSerialization.jsonObject(with: encoder.encode(train)) as? JSON else {
+            throw LibraryError("fixture train invalid")
+        }
         raw["extensionFixture"] = ["keep": "原字段"]
         return raw
     }

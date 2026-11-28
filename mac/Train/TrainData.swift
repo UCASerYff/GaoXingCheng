@@ -85,7 +85,22 @@ enum TrainTransfer {
     static func decode(_ value: Any?) throws -> TrainState {
         guard let value else { return TrainState() }
         guard let object = value as? JSON else { throw LibraryError("旅行列车存档格式无效。") }
-        let train = try JSONDecoder().decode(TrainState.self, from: LibraryStore.jsonData(object))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer()
+            if let seconds = try? value.decode(Double.self), seconds.isFinite {
+                return Date(timeIntervalSinceReferenceDate: seconds)
+            }
+            if let timestamp = try? value.decode(String.self) {
+                // The old Mac SQLite writer used .iso8601; existing receiver state uses Cocoa seconds.
+                if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp) {
+                    return date
+                }
+                if let date = try? Date.ISO8601FormatStyle().parse(timestamp) { return date }
+            }
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Invalid travel train timestamp")
+        }
+        let train = try decoder.decode(TrainState.self, from: LibraryStore.jsonData(object))
         try TrainEngine.validate(train)
         return train
     }

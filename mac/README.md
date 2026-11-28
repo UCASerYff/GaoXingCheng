@@ -49,6 +49,8 @@ open -a '/Applications/搞行程.app' --args --data-dir "$qa/data" --legacy-dir 
 
 先装搞行程，完全退出搞节奏，再在搞行程足迹页导入。正式签名的应用能读取旧活跃 App Group 的 `Integration/Modules/Footprints/footprints.sqlite` 和同级照片。也可以手动选择包含 SQLite 与照片的旧目录。内置城市由搞行程随包的 `Geography.json` 解析，出处、许可证和摘要在同级 `Geography-LICENSE.txt` 与 `DatasetManifest.json`。原库和原件留在旧路径，导入保存原始行、日期精度、旅行、未关联照片和列车存档。完成过 1.02 导入的资料可由已核验的归档补种列车。若旧端与新端均有进度，导入报告冲突并保留两份资料。
 
+搞节奏 Mac 4.13 用 ISO-8601 字符串保存列车的出发、到站和上次巡游时间。搞行程读取带或不带小数秒的 ISO-8601，也兼容已有资料中自 2001 年起算的 Cocoa 秒数。回执摘要使用源数据中的原始日期表示。
+
 旧 App Group 使用 Team ID 前缀，macOS 通过签名团队和权限声明识别该组，无需为这个标识单独创建 provisioning profile。macOS 15 及以后保护共享容器，沿用系列 Apple Development 签名的实际授权与可能的系统提示需要在原 Mac 核对。 [Apple 的 App Group 容器说明](https://developer.apple.com/documentation/xcode/accessing-app-group-containers)
 
 确认签名安装、真实历史回查和合成测试后，完全退出两款应用，再从终端执行生成交接凭据的命令。它核对旧 App Group 的当前 SQLite、两侧到访与照片、列车及源绝对路径，成功后原子写入 `footprints-mac-handoff-v2.json`。已有 v1 文件保留。仅用 1.02 归档复验时可在后面加 `--from-verified-import`，该凭据标为 `verified-import`，源路径记为空。退役验收使用来源为 `sqlite` 的 v2 凭据。实际清理前，旧端仍需独立锁定并核对自己的当前旧库。

@@ -33,3 +33,5 @@ pwsh -File .\windows\verify-shortcuts.ps1
 ```
 
 安装包的静态验收复用同层 `GaoSeriesAcceptance\windows-icon-acceptance` 的图标和 MSI 工具。也可通过 `--series-acceptance` 显式指定该工具目录。需要直接核对快捷方式选帧时，对每个 `.lnk` 路径传入一个 `--shortcut` 参数。
+
+历史足迹清理预检须先从项目可信的正式 GitHub Release 核对 MSI 的 SHA-256，再用 `verify-package.py` 比对 MSI 内载荷与 Windows Installer 实际登记路径中的 EXE。还须核对安装登记的产品和版本、实际本机启动与迁入功能。记录 MSI 和 EXE 的 Authenticode 状态，有签名时核验其有效性。之后按独立的 v2 回执、源库和排他检查执行预检。[清理交接](../handoff/Footprints-Train-1.03.md)

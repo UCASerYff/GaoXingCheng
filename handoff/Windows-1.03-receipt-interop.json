@@ -1,1 +1,22 @@
-{"actualSQLiteSourceImport": true, "independentRhythmSyntheticModelConsumesActualV2": true, "unsignedInstallRejectedByGate": true, "archiveOnlyRejectedByGate": true, "frozenPreflightExitCode": 0, "oldVisits": 4, "oldAssets": 3, "windowsExeSHA256": "ac0ea56629d37fb0502412706b355cf4a361d1eb592c54dcdd2fa7043280f098"}
+{
+  "actualSQLiteSourceImport": true,
+  "independentRhythmSyntheticModelConsumesActualV2": true,
+  "windowsInstallationPolicyUsesSyntheticReleaseAndRegistration": true,
+  "unsignedPackageAcceptedByModelWithTrustedReleaseEvidence": true,
+  "rejectedMissingOrInvalidWindowsEvidence": [
+    "trusted_official_release",
+    "observed_msi_sha256",
+    "payload_exe_sha256",
+    "installer_registration_verified",
+    "msi_authenticode",
+    "exe_authenticode",
+    "normal_launch_verified"
+  ],
+  "archiveOnlyRejectedByGate": true,
+  "frozenPreflightExitCode": 0,
+  "oldVisits": 4,
+  "oldAssets": 3,
+  "windowsExeSHA256": "ac0ea56629d37fb0502412706b355cf4a361d1eb592c54dcdd2fa7043280f098",
+  "windowsMSISHA256": "eb2c5eca56f192cab2040cea112f4d24144a421337f921db15d51d51a4db31ff",
+  "cleanupModelSHA256": "cb0df4793c4bbd685913da55bb0b0701e95a1d113c8457e18a9b223716b4b022"
+}

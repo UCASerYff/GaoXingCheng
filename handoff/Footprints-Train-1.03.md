@@ -9,7 +9,7 @@
 | Windows | `%APPDATA%\GaoSeries\Rhythm\Integration\Modules\Footprints` | `imports.rhythmWindows` |
 | macOS | 团队 `5G96498KGJ` 的共享组 `5G96498KGJ.com.gaojiezou.rhythm` 下的 `Integration/Modules/Footprints` | `imports.rhythmMac` |
 
-手选旧目录或 SQLite 时，`Photos` 仍在原库旁。总记录保留原 SQLite 逻辑行、原 ID、旅程与日期精度。照片按已登记 SHA-256 存入搞行程自己的附件目录，未关联的已登记照片也在归档中。应用内历史显示 ID 为 `rhythm:<小写旧 ID>`。列车源为 `items(kind='meta', id='main').payload.train`，包含物资、五类已领奖 ID、车厢等级和编排、巡游资格时间、当前车站、目的地和在途旅程。日期为自 2001-01-01T00:00:00Z 起的秒数。旧原件及保存在搞行程的数据分别核验。
+手选旧目录或 SQLite 时，`Photos` 仍在原库旁。总记录保留原 SQLite 逻辑行、原 ID、旅程与日期精度。照片按已登记 SHA-256 存入搞行程自己的附件目录，未关联的已登记照片也在归档中。应用内历史显示 ID 为 `rhythm:<小写旧 ID>`。列车源为 `items(kind='meta', id='main').payload.train`，包含物资、五类已领奖 ID、车厢等级和编排、巡游资格时间、当前车站、目的地和在途旅程。正式 Mac 4.13 写入 ISO-8601 文本。Mac 接收端支持带小数和不带小数的 ISO-8601 时间，也支持归档里自 2001-01-01T00:00:00Z 起的秒数。Windows 继续读取旧版使用的 2001 年参考历元秒数。旧列车源摘要按原始 JSON 对象核验。
 
 1.02 历史用户可以靠原始行摘要核验已归档的旧列车，不用加装旧应用。同源再次读取时保留搞行程的游玩进度。只有旧端进度变化而搞行程停在接收基线时才采用更新。两边都推进则保存旧的新快照和搞行程当前进度，列车导入报告冲突。
 
@@ -29,7 +29,7 @@
 ## 顺序与清理门禁
 
 1. 先用隔离的标准结构旧库验收。包括数据库 WAL 中的已提交数据、缺图修复、附件摘要、已有行程关联、源列车推进与两端进度冲突。卸除旧应用的隔离环境中还能独立新建足迹、看地图和组件、开列车、重启并续玩。
-2. 核对接收端的真实安装身份、可信签名与配套 SHA-256。Mac 在原签名机核对应用和新 WidgetKit 扩展的签名、Team ID、组件 App Group、旧容器可读性和组件点击结果。Windows 永久清理需按搞节奏清理契约核对两端实际发布者签名。本轮 Windows MSI 和 EXE 的 Authenticode 状态是 `NotSigned`，清理门禁仍关闭。
+2. 核对两款应用的实际安装身份。Windows 从各项目可信的正式 GitHub Release 核对安装包 SHA-256，逐字节比对 MSI 内载荷与实际安装的 EXE，并核对 Windows Installer 登记、版本、实际安装路径和本机功能。记录 MSI 和 EXE 的 Authenticode 状态，有签名时须验签。当前 Windows 候选为 `NotSigned`，正式发布件及本机正式安装仍待核验。Mac 在原签名机核对 Apple Development 签名、Team ID、组件 App Group、旧容器可读性和组件点击结果。
 3. 在仍使用旧库的账户先完全退出两款应用，禁用旧组件和 CLI，持有迁出端维护锁。Windows 接收端 `GaoXingCheng.exe --verify-rhythm-handoff` 只读验证现有库、v2 回执、当前 SQLite、历史记录和原照片。返回码 0 表示通过，1 表示未通过，2 表示搞行程仍在运行。Mac 使用 [原签名机说明](../mac/README.md) 的接收端命令。
 4. 删除工具单独运行，默认预检，执行需明确确认。只有当前 SQLite 的回执、可打开的目标历史与照片、完整列车源摘要、严格标准目录和文件清单同时通过才允许删除。持锁后重新核对源身份、最新 SQLite WAL、照片和已登记文件。目录或文件发现链接、重解析点、未知条目、状态变化或列车冲突时停止。删除范围仅限旧 `Footprints` 内的已核对条目，保留共享组的 `authority.json`、Health、SharedSleep、计时和 SourceArchives。
 5. 在两端实际候选都验收通过后再切换正式搞节奏。完全退役的搞节奏已不提供旧足迹或列车入口。已迁入的搞行程用户使用新入口。尚未迁入的用户仍可从保留的 SQLite 和 Photos 手动导入。
@@ -37,7 +37,7 @@
 ## Windows 本地结果
 
 - Windows 23 项 Python 回归和 15 项共享逻辑回归通过。原 SQLite、WAL 和照片摘要在合成迁入前后保持一致。包含已提交但未写回主库的 WAL、同源重试、一次奖励、两边进度冲突、旧 v1 和归档回执的预检拒绝。
-- 实际生成的 v2 回执已由 Windows 冻结 EXE 和搞节奏迁出端的隔离门禁模型读取。门禁验证归档回执和未签名候选会阻止永久清理。[收发核验证据](Windows-1.03-receipt-interop.json)
+- 实际生成的 v2 回执已由 Windows 冻结 EXE 和搞节奏迁出端的隔离门禁模型读取。模型覆盖正式 Release 摘要、载荷和登记证据、按实际状态验签，以及拒绝仅有归档的回执。[收发核验证据](Windows-1.03-receipt-interop.json)
 - 冻结 EXE 在 150% Windows 桌面通过真实 WebView2、路线冷启动与已有实例、3D 发车和车厢、重启续跑、原生地图小组件及退出。历史 HEIC 和 PNG 打开后仍保持原图摘要。[桌面记录](Windows-1.03-desktop.json) · [合成列车画面](Windows-1.03-train.png)
 - 通过 MSI 静态校验和 1.02+3 → 1.03+4 的隔离升级及卸载。隔离数据完整保留。[包校验](Windows-1.03-package.json) · [隔离升级](Windows-1.03-msi-upgrade.json)
 
