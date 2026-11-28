@@ -1,6 +1,6 @@
 # 搞行程官网入口交接
 
-拟在搞系列总览新增 `xingcheng`，详情页位于 [搞系列／搞行程](https://ucaseryff.github.io/gao-apps/xingcheng/)。个人主页与搞佳肴同一批更新，由主会话负责；本项目未改个人主页和 `gao-apps` 工作区。发布前核验下列目标地址。
+拟在搞系列总览新增 `xingcheng`，详情页位于 [搞系列／搞行程](https://ucaseryff.github.io/gao-apps/xingcheng/)。个人主页与搞佳肴同一批更新，由主会话负责。发布前核验下列目标地址。
 
 ## 文案
 
@@ -21,4 +21,4 @@
 - Windows V1.00+1 使用标签 `windows-v1.00-build.1`。独立 Windows 发行设置 `make_latest=false`。[MSI](https://github.com/UCASerYff/GaoXingCheng/releases/download/windows-v1.00-build.1/GaoXingCheng-Windows-1.00-build1-x64.msi) · [SHA-256](https://github.com/UCASerYff/GaoXingCheng/releases/download/windows-v1.00-build.1/GaoXingCheng-Windows-1.00-build1-x64.msi.sha256)
 - macOS V1.00 使用标签 `v1.00`。仅在实际签名和验收后发布。[DMG](https://github.com/UCASerYff/GaoXingCheng/releases/download/v1.00/GaoXingCheng-1.00.dmg) · [SHA-256](https://github.com/UCASerYff/GaoXingCheng/releases/download/v1.00/GaoXingCheng-1.00.dmg.sha256)
 
-在 `tools/content.py` 和 `tools/i18n.py` 追加相同 slug 的两种语言内容，使用现有下载槽展示平台发布状态。运行 `python tools/update_latest.py` 和 `python tools/build_site.py`。先核对 Release 资产和同名摘要都能下载，再上线对应平台下载；仅发布 Windows 时，macOS 沿用页面已有的「暂不可用」状态。
+在 `tools/content.py` 和 `tools/i18n.py` 追加相同 slug 的两种语言内容，使用现有下载槽展示平台发布状态。运行 `python tools/update_latest.py` 和 `python tools/build_site.py`。先核对 Release 资产和同名摘要都能下载，再上线对应平台下载。仅发布 Windows 时，macOS 沿用页面已有的「暂不可用」状态。
