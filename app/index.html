@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>搞行程</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="core.js"></script>
+<script defer src="footprint-atlas-data.js"></script>
+<script defer src="footprint-map.js"></script>
+<script defer src="ui.js"></script>
+</head>
+<body>
+  <div id="layout">
+    <aside class="sidebar">
+      <div class="brand"><img src="icon.png" alt=""><div>搞行程<small id="version"></small></div></div>
+      <nav aria-label="主导航">
+        <button type="button" data-page="trips"><span aria-hidden="true">◫</span> 我的行程</button>
+        <button type="button" data-page="checklist"><span aria-hidden="true">☑</span> 行前清单</button>
+        <button type="button" data-page="footprints"><span aria-hidden="true">◎</span> 足迹</button>
+      </nav>
+      <div class="sidebar-end"><span class="port-dot"></span> 本机资料</div>
+    </aside>
+    <main>
+      <header class="toolbar">
+        <button class="search-button" type="button" data-action="search"><span aria-hidden="true">⌕</span><span>搜索行程、地址和预订编号</span><kbd id="search-shortcut">Ctrl K</kbd></button>
+        <button id="new-button" class="primary" type="button" data-action="new-trip"><span aria-hidden="true">＋</span> 新建行程</button>
+      </header>
+      <div id="content"><p class="loading" role="status">正在打开本机资料…</p></div>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

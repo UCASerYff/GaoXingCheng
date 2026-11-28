@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.cjs text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.swift text eol=lf
+*.ico binary
+*.icns binary
+*.png binary
+*.gz binary

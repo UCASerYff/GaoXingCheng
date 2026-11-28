@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+require_mac
+mode=${1:-release}
+case "$#:$mode" in
+    0:release|1:--verify-only|1:--check-signing) ;;
+    *) fail '用法：bash mac/build.sh [--check-signing|--verify-only]' ;;
+esac
+if [[ "$mode" != --verify-only ]]; then check_identity; fi
+if [[ "$mode" == --check-signing ]]; then
+    printf '%s\n' "Apple Development 签名身份可用，Team $team_id。"
+    exit 0
+fi
+
+read_version
+xcrun xcodebuild -version
+[[ -s "$project/app/index.html" && -s "$project/assets/AppIcon.icns" && -s "$project/assets/AppIcon.png" ]] ||
+    fail '缺少共享界面或应用图标。'
+work=$(mktemp -d "${TMPDIR:-/private/tmp}/gaoxingcheng-build.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+app="$work/Build.noindex/$app_name.app"
+resources="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$resources" "$work/cache"
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+flags=(-swift-version 5 -O -parse-as-library -target arm64-apple-macos14.0 -sdk "$sdk" -module-cache-path "$work/cache")
+model=("$project/mac/LibraryStore.swift" "$project/mac/RhythmFootprints.swift")
+xcrun --sdk macosx swiftc "${flags[@]}" "${model[@]}" "$project/mac/GaoXingCheng.swift" \
+    -framework AppKit -framework WebKit -lsqlite3 -o "$app/Contents/MacOS/$executable"
+
+ditto "$project/app" "$resources/app"
+cp "$project/assets/AppIcon.icns" "$resources/"
+cp "$project/assets/AppIcon.png" "$resources/app/icon.png"
+info="$app/Contents/Info.plist"
+cp "$project/mac/Info.plist" "$info"
+plutil -insert CFBundleShortVersionString -string "$version" "$info"
+plutil -insert CFBundleVersion -string "$build" "$info"
+plutil -lint "$info" "$project/mac/App.entitlements"
+check_bundle "$app"
+check_version "$app"
+
+xcrun --sdk macosx swiftc "${flags[@]}" "${model[@]}" "$project/mac/ModelTest.swift" -lsqlite3 -o "$work/ModelTest"
+"$work/ModelTest" "$work/Fixture"
+if [[ "$mode" == --verify-only ]]; then
+    /usr/bin/codesign --force --sign - "$app"
+    /usr/bin/codesign --verify --strict "$app"
+    printf '%s\n' "macOS ARM64 程序、资料引擎与隔离足迹迁移已核验，V$version，构建 $build。"
+    exit 0
+fi
+
+xattr -cr "$app"
+/usr/bin/codesign --force --sign "$signing_identity" --identifier "$bundle_id" --timestamp=none \
+    --requirements "=designated => $requirement" --entitlements "$project/mac/App.entitlements" "$app"
+check_signature "$app"
+disk="$work/Disk.noindex"
+mkdir "$disk"
+ditto "$app" "$disk/$app_name.app"
+ln -s /Applications "$disk/Applications"
+check_signature "$disk/$app_name.app"
+hdiutil create -quiet -volname "$app_name V$version" -srcfolder "$disk" -format UDZO "$work/$package_name"
+hdiutil verify -quiet "$work/$package_name"
+(cd "$work" && shasum -a 256 "$package_name" > "$package_name.sha256")
+mkdir -p "$project/Release"
+mv -f "$work/$package_name" "$work/$package_name.sha256" "$project/Release/"
+printf '%s\n' "$project/Release/$package_name" "$project/Release/$package_name.sha256"

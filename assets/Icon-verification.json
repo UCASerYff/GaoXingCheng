@@ -1,0 +1,169 @@
+{
+  "screen_dpi": 144,
+  "screen_scale_percent": 150,
+  "small_icon_px": 24,
+  "large_icon_px": 48,
+  "ico_frames_px": [
+    16,
+    20,
+    24,
+    28,
+    30,
+    32,
+    35,
+    36,
+    40,
+    42,
+    44,
+    48,
+    50,
+    56,
+    60,
+    64,
+    70,
+    72,
+    80,
+    84,
+    96,
+    112,
+    128,
+    160,
+    192,
+    256
+  ],
+  "selection_check": "LoadImageW and SHDefExtractIconW equal the explicit CreateIconFromResourceEx result for every ICO entry",
+  "mac_representations_px": {
+    "icp4": 16,
+    "icp5": 32,
+    "icp6": 64,
+    "ic07": 128,
+    "ic08": 256,
+    "ic09": 512,
+    "ic10": 1024,
+    "ic11": 32,
+    "ic12": 64,
+    "ic13": 256,
+    "ic14": 512
+  },
+  "comparison_native_ink": {
+    "GaoCiYuan": {
+      "16": {
+        "bounds": [
+          6,
+          5,
+          10,
+          12
+        ],
+        "pixels": 5
+      },
+      "24": {
+        "bounds": [
+          9,
+          4,
+          16,
+          20
+        ],
+        "pixels": 24
+      },
+      "48": {
+        "bounds": [
+          16,
+          9,
+          32,
+          39
+        ],
+        "pixels": 123
+      },
+      "72": {
+        "bounds": [
+          24,
+          13,
+          48,
+          59
+        ],
+        "pixels": 305
+      }
+    },
+    "app": {
+      "16": {
+        "bounds": [
+          6,
+          3,
+          10,
+          13
+        ],
+        "pixels": 11
+      },
+      "24": {
+        "bounds": [
+          8,
+          4,
+          15,
+          20
+        ],
+        "pixels": 31
+      },
+      "48": {
+        "bounds": [
+          16,
+          8,
+          32,
+          39
+        ],
+        "pixels": 145
+      },
+      "72": {
+        "bounds": [
+          24,
+          12,
+          48,
+          59
+        ],
+        "pixels": 341
+      }
+    },
+    "GaoYanJiu": {
+      "16": {
+        "bounds": [
+          6,
+          3,
+          10,
+          12
+        ],
+        "pixels": 9
+      },
+      "24": {
+        "bounds": [
+          8,
+          4,
+          16,
+          20
+        ],
+        "pixels": 29
+      },
+      "48": {
+        "bounds": [
+          15,
+          8,
+          33,
+          39
+        ],
+        "pixels": 145
+      },
+      "72": {
+        "bounds": [
+          22,
+          12,
+          49,
+          59
+        ],
+        "pixels": 342
+      }
+    }
+  },
+  "sha256": {
+    "app.ico": "9e2cbc4ffb8c3c666798d4f523edb42d2b190fdcbe2096003e13a75e0ee8538e",
+    "AppIcon.icns": "dad48b815f94c1cf2c48bf6827c59d24c31e1c48147fb6fee8d080e486f8ae6e",
+    "AppIcon.png": "a6679df2919f8884c0f4060270837a362764a9af2ab6f7988f3a27a91c343f76"
+  }
+}

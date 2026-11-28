@@ -1,0 +1,310 @@
+"""Local library, attachment storage, and repeatable Rhythm migration."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import date
+import hashlib
+import json
+import math
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import stat
+import tempfile
+from threading import RLock
+
+import legacy
+
+
+SCHEMA = 1
+HANDOFF_NAME = "footprints-windows-handoff.json"
+HASH = re.compile(r"[0-9a-f]{64}\Z")
+CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
+ZONE = re.compile(r"[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*\Z")
+MAX_ATTACHMENT = 64 * 1024 * 1024
+MAX_LIBRARY = 96 * 1024 * 1024
+
+
+class LibraryError(ValueError):
+    pass
+
+
+def _known(value, allowed):
+    return isinstance(value, str) and value in allowed
+
+
+def _string(value, limit, required=False):
+    return isinstance(value, str) and len(value) <= limit and (not required or bool(value.strip()))
+
+
+def _iso_date(value):
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except (TypeError, ValueError):
+        return False
+
+
+def _require(condition, message):
+    if not condition:
+        raise LibraryError(message)
+
+
+def _named_file(value):
+    return (_string(value, 255, True) and value not in {".", ".."} and
+            not any(character in value for character in '/\\:*?"<>|\0') and not PureWindowsPath(value).is_reserved())
+
+
+def _attachment(value):
+    return (isinstance(value, dict) and _named_file(value.get("name")) and
+            isinstance(value.get("sha256"), str) and bool(HASH.fullmatch(value["sha256"])) and
+            type(value.get("size")) is int and 0 <= value["size"] <= MAX_ATTACHMENT)
+
+
+def _check_rows(rows, limit):
+    _require(isinstance(rows, list) and len(rows) <= limit, "资料项目的数量或结构无效。")
+    ids = set()
+    for row in rows:
+        _require(isinstance(row, dict) and _string(row.get("id"), 200, True), "资料项目缺少有效编号。")
+        _require(row["id"] not in ids, "资料项目包含重复编号。")
+        ids.add(row["id"])
+    return ids
+
+
+def _coordinates(visit):
+    for key, span in (("latitude", 90), ("longitude", 180)):
+        value = visit.get(key)
+        _require(value is None or (type(value) in (int, float) and -span <= value <= span and math.isfinite(value)),
+                 "足迹坐标无效。")
+
+
+def _validate(data):
+    _require(isinstance(data, dict) and type(data.get("schemaVersion")) is int and data["schemaVersion"] == SCHEMA,
+             "资料格式不受支持。")
+    _require(type(data.get("revision")) is int and data["revision"] >= 0 and isinstance(data.get("imports"), dict),
+             "资料版本标记损坏。")
+    trip_ids = _check_rows(data.get("trips"), 10_000)
+    _check_rows(data.get("footprints"), 200_000)
+    for trip in data["trips"]:
+        _require(_string(trip.get("title"), 140, True) and _known(trip.get("kind"), ("travel", "business", "conference")),
+                 "行程名称或类型无效。")
+        _require(_iso_date(trip.get("startDate")) and _iso_date(trip.get("endDate")) and trip["startDate"] <= trip["endDate"],
+                 "行程日期无效。")
+        _require(_string(trip.get("homeZone"), 100, True) and ZONE.fullmatch(trip["homeZone"]) and
+                 _string(trip.get("notes"), 3000), "行程时区或备注无效。")
+        _check_rows(trip.get("items"), 20_000)
+        _check_rows(trip.get("checklist"), 4000)
+        for line in trip["checklist"]:
+            _require(_string(line.get("text"), 160, True) and type(line.get("done")) is bool, "行前清单资料无效。")
+        for item in trip["items"]:
+            _require(_string(item.get("title"), 180, True) and
+                     _known(item.get("kind"), ("transit", "stay", "venue", "activity", "note")), "时间线项目无效。")
+            _require(_iso_date(item.get("date")) and (not item.get("endDate") or _iso_date(item["endDate"])),
+                     "时间线日期无效。")
+            for key in ("startTime", "endTime"):
+                candidate = item.get(key)
+                _require(isinstance(candidate, str) and (not candidate or CLOCK.fullmatch(candidate)), "时间线时间无效。")
+            _require(not item["endTime"] or bool(item["startTime"]), "缺少开始时间。")
+            for key in ("zone", "endZone"):
+                value = item.get(key, "")
+                _require(_string(value, 100, key == "zone") and (not value or ZONE.fullmatch(value)), "时间线时区无效。")
+            for key in ("transport", "venue", "address", "confirmation", "notes"):
+                _require(_string(item.get(key), 3000 if key == "notes" else 250), "时间线资料无效。")
+            _validate_attachments(item)
+    for visit in data["footprints"]:
+        original = visit.get("legacy")
+        _require(original is None or (isinstance(original, dict) and visit["id"].startswith("rhythm:")),
+                 "足迹来源资料无效。")
+        length = 64 * 1024 if original else 3000
+        _require(_string(visit.get("title"), length if original else 180, True) and
+                 _string(visit.get("address"), length if original else 250) and _string(visit.get("notes"), length),
+                 "足迹资料无效。")
+        linked = visit.get("tripId")
+        _require(linked is None or (isinstance(linked, str) and linked in trip_ids), "足迹关联的行程已不存在。")
+        when = visit.get("visitedAt")
+        _require(when is None or (_string(when, 40) if original else _iso_date(when)), "到访日期无效。")
+        _coordinates(visit)
+        _validate_attachments(visit)
+
+
+def _validate_attachments(owner):
+    entries = owner.get("attachments", [])
+    _require(isinstance(entries, list) and len(entries) <= 5000 and all(_attachment(item) for item in entries),
+             "附件索引无效。")
+
+
+def _decode(path: Path):
+    with path.open("rb") as stream:
+        _require(path.stat().st_size <= MAX_LIBRARY, "资料文件超过受支持的大小。")
+        return json.load(stream, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite value")))
+
+
+def _write_json(path, value):
+    encoded = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    _require(len(encoded) <= MAX_LIBRARY, "资料超过受支持的大小。")
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="." + path.name + "-", suffix=".tmp",
+                                         dir=path.parent, delete=False) as stream:
+            staged = Path(stream.name)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staged, path)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
+class Library:
+    def __init__(self, directory: Path, legacy_source: Path | None = None):
+        self.directory = directory
+        self.path = directory / "library.json"
+        self.receipt = directory / HANDOFF_NAME
+        self.attachments = directory / "attachments"
+        self.legacy_source = legacy_source if legacy_source is not None else legacy.default_source()
+        self.lock = RLock()
+
+    def _load(self):
+        try:
+            if not self.path.exists():
+                if self.directory.exists() and any(self.directory.iterdir()):
+                    raise LibraryError("资料目录已有内容，但找不到 library.json。请核对资料目录。")
+                self.directory.mkdir(parents=True, exist_ok=True)
+                fresh = {"schemaVersion": SCHEMA, "revision": 0, "trips": [], "footprints": [], "imports": {}}
+                _write_json(self.path, fresh)
+            data = _decode(self.path)
+            _validate(data)
+            return data
+        except LibraryError:
+            raise
+        except (OSError, UnicodeError, ValueError, RecursionError) as error:
+            raise LibraryError("无法读取本机行程资料。请检查资料文件。") from error
+
+    @staticmethod
+    def public(data):
+        return {
+            **data,
+            "imports": {
+                key: {field: record[field] for field in ("fingerprint", "counts") if field in record}
+                for key, record in data["imports"].items() if isinstance(record, dict)
+            },
+        }
+
+    def read(self):
+        with self.lock:
+            return self.public(self._load())
+
+    def write(self, submitted, revision):
+        with self.lock:
+            current = self._load()
+            _require(type(revision) is int and current["revision"] == revision, "资料已变化，请重新打开工作台后再试。")
+            _require(isinstance(submitted, dict) and submitted.get("schemaVersion") == SCHEMA, "提交的资料格式无效。")
+            updated = {**current, "revision": revision + 1, "trips": submitted.get("trips"), "footprints": submitted.get("footprints")}
+            _validate(updated)
+            historic = {row["id"]: row for row in current["footprints"] if row.get("legacy")}
+            for row in updated["footprints"]:
+                old = historic.pop(row["id"], None)
+                if old is not None:
+                    _require(row == {**old, "tripId": row["tripId"]}, "历史足迹只支持更新关联行程。")
+                else:
+                    _require(not row.get("legacy") and not row["id"].startswith("rhythm:"), "请使用迁移入口添加历史足迹。")
+            _require(not historic, "历史足迹需要保留。")
+            self._check_index(updated)
+            _write_json(self.path, updated)
+            return self.public(updated)
+
+    def _check_index(self, data):
+        rows = [*data["footprints"], *(item for trip in data["trips"] for item in trip["items"])]
+        for row in rows:
+            for entry in row.get("attachments", []):
+                self.attachment_path(entry, verify=False)
+
+    def attachment_path(self, entry, verify=True):
+        _require(_attachment(entry), "附件索引无效。")
+        path = self.attachments / entry["sha256"]
+        try:
+            if self.attachments.is_symlink() or path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
+                raise LibraryError("附件路径无效。")
+            _require(path.stat().st_size == entry["size"], "附件长度与资料不一致。")
+            if verify:
+                with path.open("rb") as stream:
+                    _require(hashlib.file_digest(stream, "sha256").hexdigest() == entry["sha256"], "附件校验失败。")
+            return path
+        except OSError as error:
+            raise LibraryError("找不到本机附件 " + entry["name"] + "。") from error
+
+    def add_attachment(self, source: Path, name=None, expected_size=None, expected_sha=None):
+        with self.lock:
+            name = name or source.name
+            _require(_named_file(name), "本机附件的名称无效。")
+            _require(source.is_file() and source.stat().st_size <= MAX_ATTACHMENT, "请选取不超过 64 MiB 的本机文件。")
+            self.attachments.mkdir(exist_ok=True)
+            _require(self.attachments.resolve() == self.attachments, "附件文件夹路径无效。")
+            staged = None
+            try:
+                digest = hashlib.sha256()
+                size = 0
+                with source.open("rb") as read, tempfile.NamedTemporaryFile(prefix=".attachment-", suffix=".tmp",
+                        dir=self.attachments, delete=False) as stream:
+                    staged = Path(stream.name)
+                    for block in iter(lambda: read.read(128 * 1024), b""):
+                        size += len(block)
+                        _require(size <= MAX_ATTACHMENT, "附件超过 64 MiB。")
+                        digest.update(block)
+                        stream.write(block)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                sha256 = digest.hexdigest()
+                _require((expected_size is None or expected_size == size) and (expected_sha is None or expected_sha == sha256),
+                         "迁移过程中原照片已变化，请重新核对。")
+                attachment = {"name": name, "size": size, "sha256": sha256}
+                final = self.attachments / sha256
+                if not final.exists():
+                    os.replace(staged, final)
+                self.attachment_path(attachment)
+                return attachment
+            finally:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
+
+    def import_legacy(self):
+        with self.lock:
+            current = self._load()
+            record, incoming = legacy.load_legacy(self.legacy_source, self.add_attachment)
+            updated = deepcopy(current)
+            present = {visit["id"]: visit for visit in updated["footprints"]}
+            if any(row["id"] in present and not present[row["id"]].get("legacy") for row in incoming):
+                raise LibraryError("历史足迹编号与本机记录冲突。")
+            added = 0
+            for row in incoming:
+                old = present.get(row["id"])
+                if old is not None:
+                    row["tripId"] = old.get("tripId")
+                    old.update(row)
+                else:
+                    updated["footprints"].append(row)
+                    added += 1
+            updated["imports"]["rhythmWindows"] = record
+            _validate(updated)
+            if current != updated:
+                updated["revision"] += 1
+                _write_json(self.path, updated)
+
+            persisted = self._load()
+            _require(persisted == updated, "足迹迁移结果复核失败，请重试。")
+            for entry in record["assets"].values():
+                self.attachment_path(entry)
+            proof = {"schemaVersion": 1, "source": record["source"], "fingerprint": record["fingerprint"],
+                     "visitIds": [row["id"] for row in incoming], "assets": list(record["assets"].values())}
+            _write_json(self.receipt, proof)
+            return self.public(persisted), {"added": added, "total": len(incoming), "transferred": True}
+
+    def legacy_transferred(self):
+        with self.lock:
+            try:
+                current = self._load()
+                proof = _decode(self.receipt)
+                return proof.get("fingerprint") == current["imports"]["rhythmWindows"]["fingerprint"]
+            except (KeyError, OSError, TypeError, ValueError, AttributeError):
+                return False

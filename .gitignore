@@ -1,0 +1,9 @@
+/windows/build/
+/windows/dist/
+/mac/build.noindex/
+/Release/
+/handoff/Windows-*.png
+/handoff/Windows-*.json
+__pycache__/
+.pytest_cache/
+*.pyc

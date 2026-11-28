@@ -1,0 +1,11 @@
+搞行程足迹离线地图
+
+地图坐标数据原样沿用搞节奏 Windows 的 footprints-atlas.json，使用本地脚本加载。世界图取自 Natural Earth 1:50m，公共领域。
+https://www.naturalearthdata.com/about/terms-of-use/
+https://github.com/nvkelso/natural-earth-vector
+
+中国省级图取自 geoBoundaries CHN ADM1（2019），公共领域，原始资料由 geoBoundaries 和 Wikimedia Commons 提供。
+https://www.geoboundaries.org/api/current/gbOpen/CHN/ADM1/
+https://commons.wikimedia.org/wiki/File:China_blank_province_map.svg
+
+投影和路径绘制改编自同系列搞节奏 Windows 离线地图。地图沿用来源中原有的轮廓和收藏口径。

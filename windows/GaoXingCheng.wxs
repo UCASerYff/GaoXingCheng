@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="$(var.ProductCode)" Name="搞行程" Language="2052" Codepage="936" Version="$(var.ProductVersion)"
+           Manufacturer="搞系列" UpgradeCode="405F572C-E848-47BB-B774-1F9C1A127B15">
+    <Package InstallerVersion="500" Platform="x64" InstallScope="perUser" SummaryCodepage="936" Compressed="yes"/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="low"/>
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="已安装较新的搞行程版本。"/>
+    <Condition Message="搞行程需要 Windows 10 或 Windows 11 x64。">Installed OR (VersionNT64 AND GAO_WINDOWS_MAJOR = "#10")</Condition>
+    <Condition Message="搞行程安装到当前用户。">NOT ALLUSERS</Condition>
+    <Property Id="GAO_WINDOWS_MAJOR">
+      <RegistrySearch Id="WindowsMajor" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentMajorVersionNumber" Type="raw" Win64="yes"/>
+    </Property>
+    <Property Id="GAO_PREVIOUS_LOCATION" Secure="yes">
+      <RegistrySearch Id="PreviousLocation" Root="HKCU" Key="Software\GaoSeries\GaoXingCheng"
+                      Name="InstallPath" Type="raw" Win64="yes"/>
+    </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes"/>
+    <SetDirectory Id="INSTALLFOLDER" Value="[GAO_PREVIOUS_LOCATION]" Sequence="both">NOT INSTALLFOLDER AND GAO_PREVIOUS_LOCATION</SetDirectory>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown"/>
+    <Property Id="ARPPRODUCTICON" Value="GaoXingCheng.ico"/>
+    <Icon Id="GaoXingCheng.ico" SourceFile="$(var.Icon)"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLFOLDER" Name="GaoXingCheng">
+          <Component Id="ApplicationFiles" Guid="5A3079FA-BEA7-4C91-B1B7-7CEC52A90CC4" Win64="yes">
+            <File Id="ApplicationExe" Name="GaoXingCheng.exe" Source="$(var.Binary)"/>
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall"/>
+            <RegistryValue Root="HKCU" Key="Software\GaoSeries\GaoXingCheng" Name="InstallPath"
+                           Type="string" Value="[INSTALLFOLDER]" KeyPath="yes"/>
+          </Component>
+          <Component Id="FootprintsProtocol" Guid="2450909E-C66C-4287-9A1C-24A0A10601CF" Win64="yes">
+            <RegistryKey Root="HKCU" Key="Software\Classes\gaoxingcheng">
+              <RegistryValue Type="string" Value="URL:GaoXingCheng"/>
+              <RegistryValue Name="URL Protocol" Type="string" Value="" KeyPath="yes"/>
+              <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]GaoXingCheng.exe&quot;,0"/>
+              <RegistryValue Key="shell\open\command" Type="string"
+                             Value="&quot;[INSTALLFOLDER]GaoXingCheng.exe&quot; &quot;%1&quot;"/>
+            </RegistryKey>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartShortcut" Guid="7BD0C7F7-633C-4614-9AA3-F83D23078575" Win64="yes">
+          <Shortcut Id="StartEntry" Name="搞行程" Target="[INSTALLFOLDER]GaoXingCheng.exe"
+                    WorkingDirectory="INSTALLFOLDER" Icon="GaoXingCheng.ico" IconIndex="0">
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="com.gaoseries.GaoXingCheng"/>
+          </Shortcut>
+          <RegistryValue Root="HKCU" Key="Software\GaoSeries\GaoXingCheng" Name="StartShortcut"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcut" Guid="9339DD0B-E723-4D5D-88D9-2CCC0544649A" Win64="yes">
+          <Shortcut Id="DesktopEntry" Name="搞行程" Target="[INSTALLFOLDER]GaoXingCheng.exe"
+                    WorkingDirectory="INSTALLFOLDER" Icon="GaoXingCheng.ico" IconIndex="0">
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="com.gaoseries.GaoXingCheng"/>
+          </Shortcut>
+          <RegistryValue Root="HKCU" Key="Software\GaoSeries\GaoXingCheng" Name="DesktopShortcut"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Application" Title="搞行程" Level="1" Absent="disallow">
+      <ComponentRef Id="ApplicationFiles"/>
+      <ComponentRef Id="FootprintsProtocol"/>
+      <ComponentRef Id="StartShortcut"/>
+      <ComponentRef Id="DesktopShortcut"/>
+    </Feature>
+
+    <UIRef Id="WixUI_Common"/>
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9"/>
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Microsoft YaHei UI" Size="12"/>
+      <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="10" Bold="yes"/>
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal"/>
+      <DialogRef Id="ErrorDlg"/>
+      <DialogRef Id="FatalError"/>
+      <DialogRef Id="FilesInUse"/>
+      <DialogRef Id="PrepareDlg"/>
+      <DialogRef Id="ProgressDlg"/>
+      <DialogRef Id="ResumeDlg"/>
+      <DialogRef Id="UserExit"/>
+      <Dialog Id="GaoWelcome" Width="370" Height="175" Title="[ProductName] 安装程序">
+        <Control Id="Title" Type="Text" X="20" Y="23" Width="330" Height="23" Transparent="yes"
+                 NoPrefix="yes" Text="{\WixUI_Font_Bigger}安装搞行程 $(var.DisplayVersion)"/>
+        <Control Id="Description" Type="Text" X="20" Y="64" Width="330" Height="36" Transparent="yes"
+                 NoPrefix="yes" Text="安装仅适用于当前 Windows 用户。安装和卸载均保留行程、附件和足迹资料。"/>
+        <Control Id="Install" Type="PushButton" X="238" Y="142" Width="56" Height="18" Text="安装" Default="yes">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="301" Y="142" Width="56" Height="18" Text="取消" Cancel="yes">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return">1</Publish>
+      <InstallUISequence>
+        <Show Dialog="GaoWelcome" Before="ProgressDlg">NOT Installed</Show>
+      </InstallUISequence>
+    </UI>
+  </Product>
+</Wix>
