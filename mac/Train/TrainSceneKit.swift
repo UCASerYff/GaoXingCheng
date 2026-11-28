@@ -401,7 +401,17 @@ extension GQWorldBuilder {
     }
     private static var foliageCache:[Int:NSImage]=[:]
     static func foliage(_ n:SCNNode,index:Int,x:Float,y:Float=0,z:Float,height:CGFloat) {
-        if foliageCache[index] == nil,let im=art("FoliageV357",index:index,columns:4,rows:2) { foliageCache[index]=opaqueSprite(im) }
+        if foliageCache[index] == nil,
+           let url = Bundle.main.url(forResource: "FoliageV357", withExtension: "png"),
+           let atlas = GQSharedArt.image(url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let column = index % 4, row = index / 4
+            let left = atlas.width * column / 4, right = atlas.width * (column + 1) / 4
+            let top = atlas.height * row / 2, bottom = atlas.height * (row + 1) / 2
+            if let tile = atlas.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) {
+                let sprite = NSImage(cgImage: tile, size: NSSize(width: tile.width, height: tile.height))
+                foliageCache[index] = opaqueSprite(sprite)
+            }
+        }
         guard let image=foliageCache[index] else { return }
         let g=SCNPlane(width:height*image.size.width/image.size.height,height:height)
         let m=mat(.white);m.diffuse.contents=image;m.lightingModel = .constant;m.isDoubleSided=true;g.materials=[m]

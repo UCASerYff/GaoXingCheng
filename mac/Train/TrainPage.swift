@@ -6,7 +6,7 @@ struct TrainPage: View {
     @State private var selectedTripID = ""
 
     private var train: TrainState { store.journal.train }
-    private var visits: [Visit] {
+    private var visits: [TrainVisit] {
         store.journal.visits.filter { selectedTripID.isEmpty || $0.tripIDs.contains(selectedTripID) }
             .sorted { a, b in
                 if a.date.sortKey == b.date.sortKey { return a.createdAt < b.createdAt }
@@ -15,7 +15,7 @@ struct TrainPage: View {
                 return a.date.sortKey < b.date.sortKey
             }
     }
-    private var stations: [(city: City, visits: [Visit])] {
+    private var stations: [(city: City, visits: [TrainVisit])] {
         let grouped = Dictionary(grouping: visits, by: \.cityID)
         var seen = Set<String>()
         return visits.compactMap { visit in
@@ -109,7 +109,7 @@ struct TrainPage: View {
             }
         }
     }
-    private func stationView(_ city: City, visits: [Visit]) -> some View {
+    private func stationView(_ city: City, visits: [TrainVisit]) -> some View {
         let stage = min(3, visits.count)
         return VStack(spacing: 7) {
             Image(systemName: stage == 1 ? "mappin.circle.fill" : stage == 2 ? "building.2.fill" : "building.2.crop.circle.fill")
