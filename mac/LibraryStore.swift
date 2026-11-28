@@ -81,7 +81,10 @@ final class LibraryStore {
               let currentRows = current["footprints"] as? [JSON] else { throw LibraryError("提交资料的格式无效。") }
         try Self.requireUniqueIDs(proposedRows)
         try Self.requireUniqueIDs(trips)
-        let tripIDs = Set(trips.compactMap { $0["id"] as? String })
+        let tripItems = Dictionary(uniqueKeysWithValues: trips.compactMap { trip -> (String, Set<String>)? in
+            guard let id = trip["id"] as? String else { return nil }
+            return (id, Set((trip["items"] as? [JSON] ?? []).compactMap { $0["id"] as? String }))
+        })
         var history: [String: JSON] = [:]
         for row in currentRows {
             guard let id = row["id"] as? String, row["legacy"] is JSON else { continue }
@@ -89,17 +92,27 @@ final class LibraryStore {
         }
         let updatedRows = try proposedRows.map { row -> JSON in
             guard let id = row["id"] as? String else { throw LibraryError("足迹记录缺少标识。") }
-            let tripID = row["tripId"] ?? NSNull()
-            guard tripID is NSNull || (tripID as? String).map(tripIDs.contains) == true else {
+            let tripID = row["tripId"].flatMap { $0 as? String }
+            guard row["tripId"] == nil || row["tripId"] is NSNull || tripID.flatMap({ tripItems[$0] }) != nil else {
                 throw LibraryError("足迹关联的行程不存在。")
+            }
+            if let value = row["itemId"], !(value is NSNull) {
+                guard let item = value as? String, let tripID, tripItems[tripID]?.contains(item) == true else {
+                    throw LibraryError("足迹关联的停靠点不存在。")
+                }
+            }
+            if let value = row["day"], !(value is NSNull) {
+                guard let day = value as? String, day.isEmpty || (tripID != nil && Self.validCalendarDay(day)) else {
+                    throw LibraryError("足迹关联的日期无效。")
+                }
             }
             guard var old = history.removeValue(forKey: id) else {
                 guard row["legacy"] == nil, !id.hasPrefix("rhythm:") else { throw LibraryError("请使用迁移入口添加历史足迹。") }
                 return row
             }
-            old["tripId"] = tripID
+            for key in ["tripId", "itemId", "day"] { old[key] = row[key] }
             guard try Self.jsonData(row) == Self.jsonData(Self.publicFootprint(old)) else {
-                throw LibraryError("历史足迹只支持更新关联行程。")
+                throw LibraryError("历史足迹只支持更新行程、日期和停靠点关联。")
             }
             return old
         }
@@ -107,6 +120,9 @@ final class LibraryStore {
         var updated = current
         updated["trips"] = trips
         updated["footprints"] = updatedRows
+        for key in ["inbox", "checklistTemplates"] {
+            if let value = proposed[key] { updated[key] = value }
+        }
         return Self.publicLibrary(try commit(updated, revision: expectedRevision))
     }
 
@@ -134,7 +150,7 @@ final class LibraryStore {
         try validate(library)
         let trips = library["trips"] as? [JSON] ?? []
         let items = trips.flatMap { $0["items"] as? [JSON] ?? [] }
-        let rows = items + (library["footprints"] as? [JSON] ?? [])
+        let rows = items + (library["footprints"] as? [JSON] ?? []) + (library["inbox"] as? [JSON] ?? [])
         for attachment in rows.flatMap({ $0["attachments"] as? [JSON] ?? [] }) {
             _ = try readableAttachment(attachment, verifyHash: false)
         }
@@ -202,9 +218,54 @@ final class LibraryStore {
             }
             try Self.requireUniqueIDs(items)
             try Self.requireUniqueIDs(checklist)
-            for item in items { try validateAttachments(item) }
+            for item in items {
+                try Self.validateText(item, ["origin", "destination", "checkIn", "checkOut", "source", "importKey"], limit: 4096)
+                try validateAttachments(item)
+            }
+            for row in checklist { try Self.validateText(row, ["group"], limit: 240) }
+        }
+        if let value = library["inbox"] {
+            guard let rows = value as? [JSON], rows.count <= 2_000 else { throw LibraryError("行程收件箱资料无效。") }
+            try Self.requireUniqueIDs(rows)
+            for row in rows {
+                try Self.validateText(row, ["title", "kind", "date", "startTime", "endDate", "endTime", "zone", "endZone",
+                                            "transport", "origin", "destination", "venue", "address", "confirmation", "notes",
+                                            "source", "checkIn", "checkOut", "importKey", "createdAt"], limit: 20_000)
+                try validateAttachments(row)
+            }
+        }
+        if let value = library["checklistTemplates"] {
+            guard let templates = value as? [JSON], templates.count <= 200 else { throw LibraryError("清单模板资料无效。") }
+            try Self.requireUniqueIDs(templates)
+            for template in templates {
+                guard let title = template["title"] as? String, !title.isEmpty, title.utf8.count <= 1_000,
+                      let rows = template["rows"] as? [JSON], rows.count <= 1_000 else {
+                    throw LibraryError("清单模板内容无效。")
+                }
+                try Self.requireUniqueIDs(rows)
+                for row in rows { try Self.validateText(row, ["text", "group"], limit: 2_000) }
+            }
         }
         for footprint in footprints { try validateAttachments(footprint) }
+    }
+
+    private static func validateText(_ row: JSON, _ keys: [String], limit: Int) throws {
+        guard keys.allSatisfy({ key in
+            guard let value = row[key] else { return true }
+            return (value as? String).map { $0.utf8.count <= limit && !$0.contains("\0") } == true
+        }) else { throw LibraryError("行程文字字段无效或过长。") }
+    }
+
+    static func validCalendarDay(_ value: String) -> Bool {
+        guard value.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil else { return false }
+        let parts = value.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, parts[0] > 0 else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let requested = DateComponents(year: parts[0], month: parts[1], day: parts[2])
+        guard let date = calendar.date(from: requested) else { return false }
+        let observed = calendar.dateComponents([.year, .month, .day], from: date)
+        return observed.year == parts[0] && observed.month == parts[1] && observed.day == parts[2]
     }
 
     private func validateAttachments(_ record: JSON) throws {

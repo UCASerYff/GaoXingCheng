@@ -19,6 +19,7 @@ import winreg
 
 import legacy
 import native
+from import_ai import AIImport, ImportFailure
 from photo_preview import PhotoPreviewError, preview_photo
 from store import Library, LibraryError
 
@@ -46,12 +47,13 @@ def legacy_route_available() -> bool:
 
 
 class Bridge:
-    def __init__(self, library, webview, version, build, temp):
+    def __init__(self, library, webview, version, build, temp, isolated=False):
         self.library = library
         self.webview = webview
         self.version = version
         self.build = build
         self.temp = temp
+        self.ai = AIImport(library.directory, isolated=isolated)
         self.window = None
 
     def dispatch(self, method, args):
@@ -66,6 +68,20 @@ class Bridge:
                 }}
             if method == "write":
                 result = {"library": self.library.write(args["library"], args["expectedRevision"])}
+            elif method == "aiStatus":
+                result = self.ai.status()
+            elif method == "aiConfigure":
+                result = self.ai.configure(args)
+            elif method == "aiClear":
+                result = self.ai.clear()
+            elif method == "aiFetch":
+                result = self.ai.fetch(args)
+            elif method == "aiPrepare":
+                result = self.ai.prepare(args)
+            elif method == "aiExtract":
+                result = self.ai.extract(args)
+            elif method == "aiCancel":
+                result = self.ai.cancel(args)
             elif method == "attach":
                 selection = self.window.create_file_dialog(self.webview.FileDialog.OPEN, allow_multiple=False)
                 result = {"attachment": self.library.add_attachment(Path(selection[0])) if selection else None}
@@ -90,7 +106,7 @@ class Bridge:
             else:
                 raise LibraryError("未知的桌面操作。")
             return {"ok": True, "value": result}
-        except (LibraryError, legacy.LegacyImportError, PhotoPreviewError) as failure:
+        except (LibraryError, legacy.LegacyImportError, PhotoPreviewError, ImportFailure) as failure:
             return {"ok": False, "error": str(failure)}
         except (OSError, ValueError, KeyError, TypeError, UnicodeError):
             return {"ok": False, "error": "无法完成本机操作，请检查资料路径和文件权限。"}
@@ -250,7 +266,7 @@ def main():
         library = Library(directory, args.legacy_dir)
         with tempfile.TemporaryDirectory(prefix="GaoXingCheng-desktop-", ignore_cleanup_errors=True) as temporary:
             temp = Path(temporary)
-            bridge = Bridge(library, webview, version, build, temp / "open")
+            bridge = Bridge(library, webview, version, build, temp / "open", isolated=args.data_dir is not None)
             bridge.temp.mkdir()
             desktop = Desktop(webview, entry, icon, version, instance, bridge, footprints)
             try:

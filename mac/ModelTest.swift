@@ -31,6 +31,7 @@ struct ModelTest {
         let target = root.appendingPathComponent("new", isDirectory: true)
         try verifyMigration(source, photo: photo, content: content, target: target)
         try verifyAfterReopen(source, photoID: photoID, original: content, target: target)
+        try verifyInboxAndTemplates(root.appendingPathComponent("planner", isDirectory: true))
         let corrupt = root.appendingPathComponent("corrupt", isDirectory: true)
         try FileManager.default.createDirectory(at: corrupt, withIntermediateDirectories: false)
         try Data("no library".utf8).write(to: corrupt.appendingPathComponent("user-file"))
@@ -75,7 +76,10 @@ struct ModelTest {
         try check(rawImports?["rows"] != nil && visibleImports?["rows"] == nil, "raw rows crossed the bridge")
         try check((records[row]["legacy"] as? JSON)?["record"] == nil, "raw visit crossed the bridge")
         records[row]["tripId"] = "itinerary-fixture"
-        edited["trips"] = [["id": "itinerary-fixture", "title": "会议", "kind": "会议", "items": [], "checklist": []]]
+        records[row]["itemId"] = "arrival-fixture"
+        records[row]["day"] = "2020-02-29"
+        edited["trips"] = [["id": "itinerary-fixture", "title": "会议", "kind": "会议",
+                            "items": [["id": "arrival-fixture", "title": "到站"]], "checklist": []]]
         edited["footprints"] = records
         var changed = edited
         records[row]["notes"] = "本机行程备注"
@@ -100,6 +104,8 @@ struct ModelTest {
         let revised = try store.read()["footprints"] as? [JSON]
         let updated = revised?.first { $0["id"] as? String == "rhythm:day" }
         try check(updated?["tripId"] as? String == "itinerary-fixture", "reimport removed local linkage")
+        try check(updated?["itemId"] as? String == "arrival-fixture" && updated?["day"] as? String == "2020-02-29",
+                  "reimport removed stop and day linkage")
         try check(updated?["notes"] as? String == "旧记录", "reimport changed a historical note")
         try check((updated?["legacy"] as? JSON)?["tripTitle"] as? String == "变更会议名", "reimport missed source metadata")
         try check(try Data(contentsOf: liveWAL) == beforeWAL, "read-only import modified source WAL")
@@ -118,6 +124,7 @@ struct ModelTest {
               let attachments = visit["attachments"] as? [JSON], attachments.count == 1,
               let attachment = attachments.first else { throw LibraryError("reopened historical attachment missing") }
         try check(visit["tripId"] as? String == "itinerary-fixture", "trip linkage after reopen")
+        try check(visit["itemId"] as? String == "arrival-fixture" && visit["day"] as? String == "2020-02-29", "stop and day linkage after reopen")
         let archive = (library["imports"] as? JSON)?[RhythmFootprints.archiveKey] as? JSON
         let rows = archive?["rows"] as? [JSON] ?? []
         let archivedIDs = rows.compactMap { row -> String? in
@@ -140,6 +147,28 @@ struct ModelTest {
         try check(statistics?["added"] as? Int == 0 && statistics?["updated"] as? Int == 0, "reopened import added duplicate records")
         let final = try reopened.read()
         try check(final["revision"] as? Int == library["revision"] as? Int, "reopened import changed revision")
+    }
+
+    private static func verifyInboxAndTemplates(_ target: URL) throws {
+        do {
+            let store = try LibraryStore(directory: target)
+            let incoming: JSON = ["id": "draft", "title": "合成火车票", "kind": "transit", "createdAt": "2026-11-28",
+                                  "origin": "甲站", "destination": "乙站", "source": "测试文字", "importKey": "fixture-key"]
+            let template: JSON = ["id": "template", "title": "模板", "rows": [["id": "list", "text": "车票", "group": "交通"]]]
+            var proposed = try store.read()
+            proposed["inbox"] = [incoming]
+            proposed["checklistTemplates"] = [template]
+            let saved = try store.write(proposed, expectedRevision: 0)
+            try check((saved["inbox"] as? [JSON])?.first?["importKey"] as? String == "fixture-key", "saving inbox")
+            var invalid = saved
+            invalid["checklistTemplates"] = [["id": "bad", "title": "模板", "rows": [["id": "x", "group": 1]]]]
+            try expectError("invalid template group") { _ = try store.write(invalid, expectedRevision: 1) }
+        }
+        let store = try LibraryStore(directory: target)
+        let after = try store.read()
+        try check((after["inbox"] as? [JSON])?.first?["destination"] as? String == "乙站", "reading inbox after reopen")
+        let rows = (after["checklistTemplates"] as? [JSON])?.first?["rows"] as? [JSON]
+        try check(rows?.first?["group"] as? String == "交通", "reading templates after reopen")
     }
 
     private static func verifyRouteContract(_ source: RhythmFootprints) throws {

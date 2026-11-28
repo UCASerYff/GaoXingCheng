@@ -1,0 +1,197 @@
+.planner-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.planner-hint {
+  border-radius: 4px;
+  background: #eeeae1;
+  color: #62513a;
+  font-size: .78rem;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+
+.planner-hint.warning {
+  background: #fff1eb;
+  color: #8c372b;
+}
+
+.timeline-actions button {
+  padding: .32rem .48rem;
+  white-space: nowrap;
+}
+
+.planner-today-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .8rem;
+  break-inside: avoid;
+  align-items: start;
+}
+
+.planner-today-row + .planner-today-row {
+  border-top: 1px solid var(--rule);
+  padding-top: .75rem;
+  margin-top: .75rem;
+}
+
+.planner-today-row h3 {
+  margin: .25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.planner-clock, .planner-count {
+  font-weight: 650;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-today-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.planner-today-row .inline-actions,
+.planner-visit-summary .inline-actions {
+  justify-content: flex-start;
+}
+
+.planner-check-group + .planner-check-group {
+  margin-top: 7px;
+}
+
+.planner-check-group > h3 {
+  margin: 3px 0;
+  color: var(--muted);
+  font-size: .8rem;
+}
+
+.planner-group-input {
+  max-width: 105px;
+}
+
+.planner-check-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  margin-top: 6px;
+}
+
+.planner-check-actions > button,
+.planner-review-rows > button {
+  padding: .35rem .45rem;
+}
+
+.planner-review-day {
+  border-bottom: 1px solid var(--rule);
+}
+
+.planner-review-day:last-child {
+  border-bottom: 0;
+}
+
+.planner-review-day summary {
+  cursor: pointer;
+  padding: .48rem 0;
+}
+
+.planner-review-day summary > span:nth-child(2) {
+  margin-left: .5rem;
+}
+
+.planner-review-rows {
+  padding: 0 .25rem .5rem;
+  display: grid;
+  gap: 5px;
+}
+
+.planner-review-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.planner-review-row > span:first-child {
+  overflow-wrap: anywhere;
+}
+
+.planner-review-row > span:last-child {
+  flex-shrink: 0;
+}
+
+.planner-visit-summary {
+  border-left: 2px solid var(--accent-fill);
+  padding: 0 0 0 .5rem;
+  overflow-wrap: anywhere;
+}
+
+.planner-visit-summary p {
+  margin: 2px 0 6px;
+  white-space: pre-wrap;
+}
+
+.planner-share-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  margin: 10px 0;
+  padding: .5rem .75rem .7rem;
+}
+
+.planner-share-fields legend {
+  padding: 0 5px;
+  color: var(--muted);
+}
+
+.planner-share-check {
+  display: inline-flex;
+  gap: 5px;
+  align-items: baseline;
+}
+
+.planner-share-check input {
+  accent-color: var(--accent);
+}
+
+.planner-shift-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: start;
+  margin: 8px 0;
+}
+
+.planner-shift-controls button {
+  align-self: center;
+}
+
+.planner-shift-row {
+  border-bottom: 1px solid var(--rule);
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.planner-shift-row:last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 610px) {
+  .planner-group-input {
+    max-width: 90px;
+  }
+
+  .planner-today-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .timeline-actions button {
+    padding: .24rem .27rem;
+  }
+}

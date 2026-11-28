@@ -135,10 +135,29 @@ dialog h2 { margin-bottom: 15px; }
   border-radius: 8px; padding: 8px 12px; max-width: min(90vw, 550px); white-space: pre-wrap; }
 #toast:empty { display: none; }
 .loading { padding: 22px 0; color: var(--muted); }
+.inbox-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; align-items: start; }
+.inbox-input form, .inbox-materials, .inbox-drafts { display: grid; gap: 9px; }
+.inbox-input form, .inbox-materials { margin-top: 13px; }
+.inbox-section { margin-top: 22px; }
+.inbox-draft { display: flex; gap: 10px; justify-content: space-between; align-items: center; }
+.inbox-draft h3 { overflow-wrap: anywhere; }
+.inbox-draft .inline-actions { flex: 0 0 auto; }
+.inbox-notices { color: var(--muted); margin: 10px 0 0; padding-left: 20px; line-height: 1.6; }
+.inbox-materials ul { margin: 0; padding-left: 20px; }
+.inbox-materials li { margin: 5px 0; }
+.inbox-materials img { display: block; max-width: 180px; max-height: 140px; object-fit: contain; border-radius: 6px; margin: 5px 0; }
+.inbox-materials pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.file-control { position: relative; display: inline-flex; align-items: center; width: fit-content; padding: .58rem .9rem;
+  border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); cursor: pointer; }
+.file-control:hover { border-color: #c6ad7b; background: #fbf4e4; }
+.file-control:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.file-control input { position: absolute; opacity: 0; width: 100%; height: 100%; inset: 0; padding: 0; cursor: pointer; }
+.timeline-actions { display: grid; gap: 3px; align-content: start; }
 @media (max-width: 900px) {
   #layout { grid-template-columns: 163px minmax(0, 1fr); }
   .sidebar { padding-left: 9px; padding-right: 9px; }
   .split { grid-template-columns: 1fr; }
+  .inbox-panels { grid-template-columns: 1fr; }
 }
 @media (max-width: 610px) {
   #layout { display: block; }
@@ -151,5 +170,6 @@ dialog h2 { margin-bottom: 15px; }
   .toolbar { padding: 10px; }
   .heading { flex-direction: column; align-items: flex-start; }
   .timeline-item { grid-template-columns: minmax(65px, 20%) minmax(0, 1fr) auto; gap: 5px; padding: 7px; }
+  .inbox-draft { flex-direction: column; align-items: flex-start; }
   h1 { font-size: 1.56rem; }
 }

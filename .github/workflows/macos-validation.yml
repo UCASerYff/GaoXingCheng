@@ -1,0 +1,31 @@
+name: Apple Silicon validation
+
+on:
+  push:
+    branches: ['validation/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-arm64:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm native Apple Silicon
+        run: test "$(uname -m)" = arm64
+      - name: Run shared workflow and parser tests
+        run: node --test tests/*.test.cjs
+      - name: Verify Mac shell, migration and AI import
+        env:
+          GAO_MAC_VALIDATION_ARTIFACT_DIR: ${{ runner.temp }}/gaoxingcheng-validation
+          GAO_VERIFY_PUBLIC_FETCH: "1"
+        run: bash mac/build.sh --verify-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GaoXingCheng-macOS-arm64-VALIDATION
+          path: ${{ runner.temp }}/gaoxingcheng-validation/*
+          if-no-files-found: error
+          retention-days: 14

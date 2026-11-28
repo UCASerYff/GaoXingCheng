@@ -102,6 +102,7 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
             let browser = WKWebView(frame: .zero, configuration: configuration)
             browser.navigationDelegate = bridge
+            browser.uiDelegate = bridge
             self.browser = browser
 
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
@@ -167,7 +168,10 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    func applicationWillTerminate(_ notification: Notification) { bridge?.removeTemporaryFiles() }
+    func applicationWillTerminate(_ notification: Notification) {
+        PinnedCurl.stopAll()
+        bridge?.removeTemporaryFiles()
+    }
 
     @objc private func reopen(_ notification: Notification) { showWindow() }
 
@@ -260,7 +264,7 @@ private final class ItineraryApplication: NSObject, NSApplicationDelegate {
 }
 
 @MainActor
-private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     typealias Reply = @MainActor @Sendable (Any?, String?) -> Void
     static let bootstrap = """
         (() => {
@@ -274,6 +278,7 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKScriptMes
     private let entry: URL
     private let options: LaunchOptions
     private let store: Result<LibraryStore, Error>
+    private let ai: ItineraryAIService
     private let work = DispatchQueue(label: "com.gaoseries.GaoXingCheng.library")
     private var temporaryFiles: [URL] = []
     private(set) var ready = false
@@ -283,6 +288,7 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKScriptMes
         self.entry = entry.resolvingSymlinksInPath().standardizedFileURL
         self.options = options
         self.store = store
+        ai = ItineraryAIService(vault: ItineraryAIKeyVault(directory: options.directory))
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -294,6 +300,26 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKScriptMes
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let allowed = navigationAction.targetFrame?.isMainFrame == true && isEntry(navigationAction.request.url)
         decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
+        guard frame.isMainFrame, isEntry(frame.request.url), let window = webView.window else {
+            completionHandler(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.resolvesAliases = false
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        let formats = ["ics", "ical", "md", "srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
+        let webVideo = ["webm"].compactMap { UTType(filenameExtension: $0, conformingTo: .movie) }
+        panel.allowedContentTypes = [.image, .plainText, .mpeg4Movie, .quickTimeMovie] + formats + webVideo
+        panel.beginSheetModal(for: window) { result in
+            completionHandler(result == .OK ? panel.urls : nil)
+        }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
@@ -314,7 +340,46 @@ private final class ItineraryBridge: NSObject, WKNavigationDelegate, WKScriptMes
         case "openURL": openExternal(args, replyHandler)
         case "openLegacy": openLegacy(replyHandler)
         case "importLegacy": importLegacy(window: message.webView?.window, replyHandler)
+        case "aiStatus", "aiConfigure", "aiClear", "aiFetch", "aiPrepare", "aiExtract", "aiCancel":
+            handleAI(method, args, replyHandler)
         default: replyHandler(nil, "无效的搞行程操作。")
+        }
+    }
+
+    private func handleAI(_ method: String, _ args: JSON, _ reply: @escaping Reply) {
+        Task {
+            do {
+                let id = args["id"] as? String ?? ""
+                let value: JSON
+                switch method {
+                case "aiStatus": value = try await ai.status()
+                case "aiConfigure":
+                    guard let model = args["model"] as? String, let vision = args["vision"] as? Bool,
+                          args["key"] == nil || args["key"] is String,
+                          args["endpoint"] == nil || args["endpoint"] is String else { throw AIError.invalidRequest }
+                    value = try await ai.configure(endpoint: args["endpoint"] as? String, model: model, vision: vision, key: args["key"] as? String)
+                case "aiClear": value = try await ai.clear()
+                case "aiFetch":
+                    guard let url = args["url"] as? String else { throw AIError.invalidSource }
+                    value = try await ai.fetch(id: id, url: url)
+                case "aiPrepare":
+                    guard let kind = args["kind"] as? String,
+                          args["images"] == nil || args["images"] is [String] else { throw AIError.invalidRequest }
+                    let input = args["value"] as? String
+                    value = try await ai.prepare(id: id, kind: kind,
+                        source: args["source"] as? String ?? (kind == "url" ? input : nil),
+                        text: args["text"] as? String ?? (kind == "text" ? input : nil) ?? "",
+                        images: args["images"] as? [String] ?? [])
+                case "aiExtract": value = try await ai.extract(id: id)
+                case "aiCancel": value = try await ai.cancel(id: id)
+                default: throw AIError.invalidRequest
+                }
+                reply(value, nil)
+            } catch let error as AIError {
+                reply(nil, error.localizedDescription)
+            } catch {
+                reply(nil, AIError.apiUnavailable.localizedDescription)
+            }
         }
     }
 

@@ -24,6 +24,10 @@ CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 ZONE = re.compile(r"[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*\Z")
 MAX_ATTACHMENT = 64 * 1024 * 1024
 MAX_LIBRARY = 96 * 1024 * 1024
+ASSOCIATION = ("tripId", "itemId", "day")
+ITEM_KINDS = ("transit", "stay", "venue", "activity", "note")
+ITEM_DETAILS = {"transport": 250, "venue": 250, "address": 250, "confirmation": 250, "notes": 3000}
+ITEM_EXTRA = {"origin": 250, "destination": 250, "checkIn": 40, "checkOut": 40, "source": 500, "importKey": 220}
 
 
 class LibraryError(ValueError):
@@ -78,6 +82,45 @@ def _coordinates(visit):
                  "足迹坐标无效。")
 
 
+def _validate_item(item, draft=False):
+    _require(_string(item.get("title"), 180, not draft) and _known(item.get("kind"), ITEM_KINDS),
+             "行程草稿或时间线项目无效。")
+    if draft:
+        _require(_string(item.get("date"), 10) and _string(item.get("endDate", ""), 10) and
+                 _string(item.get("createdAt"), 40, True) and _string(item.get("importKey"), 220, True),
+                 "收件箱草稿来源或日期无效。")
+    else:
+        _require(_iso_date(item.get("date")) and (not item.get("endDate") or _iso_date(item["endDate"])),
+                 "时间线日期无效。")
+        _require(not item.get("endTime") or bool(item.get("startTime")), "缺少开始时间。")
+    for key in ("startTime", "endTime"):
+        value = item.get(key)
+        _require(isinstance(value, str) and (not value or CLOCK.fullmatch(value)), "时间线时间无效。")
+    for key in ("zone", "endZone"):
+        value = item.get(key, "")
+        _require(_string(value, 100, not draft and key == "zone") and (draft or not value or ZONE.fullmatch(value)),
+                 "时间线时区无效。")
+    for key, size in ITEM_DETAILS.items():
+        _require(_string(item.get(key), size), "时间线资料无效。")
+    for key, size in ITEM_EXTRA.items():
+        _require(_string(item.get(key, ""), size), "时间线扩展资料无效。")
+    _validate_attachments(item)
+
+
+def _validate_inbox(data):
+    rows = data.get("inbox", [])
+    _check_rows(rows, 2000)
+    for row in rows:
+        _validate_item(row, draft=True)
+    templates = data.get("checklistTemplates", [])
+    _check_rows(templates, 100)
+    for template in templates:
+        _require(_string(template.get("title"), 120, True), "清单模板名称无效。")
+        _check_rows(template.get("rows"), 4000)
+        for line in template["rows"]:
+            _require(_string(line.get("text"), 160, True) and _string(line.get("group", ""), 60), "清单模板项目无效。")
+
+
 def _validate(data):
     _require(isinstance(data, dict) and type(data.get("schemaVersion")) is int and data["schemaVersion"] == SCHEMA,
              "资料格式不受支持。")
@@ -85,6 +128,8 @@ def _validate(data):
              "资料版本标记损坏。")
     trip_ids = _check_rows(data.get("trips"), 10_000)
     _check_rows(data.get("footprints"), 200_000)
+    _validate_inbox(data)
+    item_ids = {}
     for trip in data["trips"]:
         _require(_string(trip.get("title"), 140, True) and _known(trip.get("kind"), ("travel", "business", "conference")),
                  "行程名称或类型无效。")
@@ -92,25 +137,13 @@ def _validate(data):
                  "行程日期无效。")
         _require(_string(trip.get("homeZone"), 100, True) and ZONE.fullmatch(trip["homeZone"]) and
                  _string(trip.get("notes"), 3000), "行程时区或备注无效。")
-        _check_rows(trip.get("items"), 20_000)
+        item_ids[trip["id"]] = _check_rows(trip.get("items"), 20_000)
         _check_rows(trip.get("checklist"), 4000)
         for line in trip["checklist"]:
-            _require(_string(line.get("text"), 160, True) and type(line.get("done")) is bool, "行前清单资料无效。")
+            _require(_string(line.get("text"), 160, True) and type(line.get("done")) is bool and
+                     _string(line.get("group", ""), 60), "行前清单资料无效。")
         for item in trip["items"]:
-            _require(_string(item.get("title"), 180, True) and
-                     _known(item.get("kind"), ("transit", "stay", "venue", "activity", "note")), "时间线项目无效。")
-            _require(_iso_date(item.get("date")) and (not item.get("endDate") or _iso_date(item["endDate"])),
-                     "时间线日期无效。")
-            for key in ("startTime", "endTime"):
-                candidate = item.get(key)
-                _require(isinstance(candidate, str) and (not candidate or CLOCK.fullmatch(candidate)), "时间线时间无效。")
-            _require(not item["endTime"] or bool(item["startTime"]), "缺少开始时间。")
-            for key in ("zone", "endZone"):
-                value = item.get(key, "")
-                _require(_string(value, 100, key == "zone") and (not value or ZONE.fullmatch(value)), "时间线时区无效。")
-            for key in ("transport", "venue", "address", "confirmation", "notes"):
-                _require(_string(item.get(key), 3000 if key == "notes" else 250), "时间线资料无效。")
-            _validate_attachments(item)
+            _validate_item(item)
     for visit in data["footprints"]:
         original = visit.get("legacy")
         _require(original is None or (isinstance(original, dict) and visit["id"].startswith("rhythm:")),
@@ -121,6 +154,10 @@ def _validate(data):
                  "足迹资料无效。")
         linked = visit.get("tripId")
         _require(linked is None or (isinstance(linked, str) and linked in trip_ids), "足迹关联的行程已不存在。")
+        item = visit.get("itemId")
+        day = visit.get("day")
+        _require(item is None or (isinstance(item, str) and item in item_ids.get(linked, ())), "足迹停靠点已不存在。")
+        _require(day is None or (linked is not None and _iso_date(day)), "足迹的计划日期无效。")
         when = visit.get("visitedAt")
         _require(when is None or (_string(when, 40) if original else _iso_date(when)), "到访日期无效。")
         _coordinates(visit)
@@ -201,12 +238,17 @@ class Library:
             _require(type(revision) is int and current["revision"] == revision, "资料已变化，请重新打开工作台后再试。")
             _require(isinstance(submitted, dict) and submitted.get("schemaVersion") == SCHEMA, "提交的资料格式无效。")
             updated = {**current, "revision": revision + 1, "trips": submitted.get("trips"), "footprints": submitted.get("footprints")}
+            for key in ("inbox", "checklistTemplates"):
+                if key in submitted:
+                    updated[key] = submitted[key]
             _validate(updated)
             historic = {row["id"]: row for row in current["footprints"] if row.get("legacy")}
             for row in updated["footprints"]:
                 old = historic.pop(row["id"], None)
                 if old is not None:
-                    _require(row == {**old, "tripId": row["tripId"]}, "历史足迹只支持更新关联行程。")
+                    original = {key: value for key, value in old.items() if key not in ASSOCIATION}
+                    revised = {key: value for key, value in row.items() if key not in ASSOCIATION}
+                    _require(original == revised, "历史足迹只支持更新行程、日期和停靠点。")
                 else:
                     _require(not row.get("legacy") and not row["id"].startswith("rhythm:"), "请使用迁移入口添加历史足迹。")
             _require(not historic, "历史足迹需要保留。")
@@ -215,7 +257,7 @@ class Library:
             return self.public(updated)
 
     def _check_index(self, data):
-        rows = [*data["footprints"], *(item for trip in data["trips"] for item in trip["items"])]
+        rows = [*data["footprints"], *data.get("inbox", []), *(item for trip in data["trips"] for item in trip["items"])]
         for row in rows:
             for entry in row.get("attachments", []):
                 self.attachment_path(entry, verify=False)
@@ -280,7 +322,7 @@ class Library:
             for row in incoming:
                 old = present.get(row["id"])
                 if old is not None:
-                    row["tripId"] = old.get("tripId")
+                    row.update({key: old[key] for key in ASSOCIATION if key in old})
                     old.update(row)
                 else:
                     updated["footprints"].append(row)

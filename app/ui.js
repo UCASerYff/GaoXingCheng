@@ -1,6 +1,8 @@
 (() => {
   "use strict";
   const core = window.GaoCore;
+  const planner = window.GaoPlanner;
+  const inbox = window.GaoInbox;
   const content = document.querySelector("#content");
   const dialog = document.querySelector("#dialog");
   let state, selectedTrip, viewZone = "", dialogState, activeWrite, messageTimer, routePending;
@@ -41,7 +43,7 @@
 
   function route(next, id, anchor, action) {
     if (!state) { routePending = [next, id, anchor, action]; return; }
-    page = ["trips", "checklist", "footprints"].includes(next) ? next : "trips";
+    page = ["trips", "today", "inbox", "checklist", "footprints"].includes(next) ? next : "trips";
     selectedTrip = id;
     render();
     window.scrollTo(0, 0);
@@ -124,15 +126,19 @@
         .filter(Boolean).map(zone => '<option value="' + e(zone) + '"' + (zone === viewZone ? " selected" : "") + ">" + e(zone) + "</option>").join("") +
       "</select></label>";
     const days = core.timeline(trip, viewZone);
+    const analysis = planner.inspectTrip(trip);
     const items = days.map(([date, entries]) => '<section class="day"><h3>' + e(date) + '</h3>' + entries.map(({ item, displayed }) => {
       const data = 'data-id="' + e(item.id) + '"';
       return '<article class="timeline-item anchor" id="anchor-' + e(item.id) + '"><div class="timeline-time">' +
         e(displayed.text) + (displayed.zone ? '<small>' + e(displayed.zone) + "</small>" : "") +
         '</div><div><div class="timeline-title"><strong>' + e(item.title) + '</strong><span class="badge ' +
         e(item.kind) + '">' + e(core.itemKinds[item.kind]) + '</span></div>' +
-        '<div class="item-info">' + [displayed.original, item.transport, item.venue, item.address,
+        '<div class="item-info">' + [displayed.original, item.transport, [item.origin, item.destination].filter(Boolean).join(" → "),
+          item.venue, item.address, [item.checkIn && "入住 " + item.checkIn, item.checkOut && "退房 " + item.checkOut].filter(Boolean).join(" · "),
+          item.source && "来源 " + item.source,
           item.confirmation && "预订编号 " + item.confirmation, item.notes].filter(Boolean).map(value => "<div>" + e(value) + "</div>").join("") +
-        attachments(item.attachments) + '</div></div>' + btn("编辑", "edit-item", data, "ghost") + "</article>";
+        attachments(item.attachments) + planner.itemHints(trip, item, analysis) + '</div></div><div class="timeline-actions">' +
+        btn("编辑", "edit-item", data, "ghost") + planner.itemActions(environment, trip, item) + "</div></article>";
     }).join("") + "</section>").join("");
     const linked = library().footprints.filter(visit => visit.tripId === trip.id);
     return btn("‹ 所有行程", "back", "", "ghost back") +
@@ -143,7 +149,7 @@
       '</section><div>' + checklistBox(trip) + '<section class="box day"><div class="section-header"><h2>关联足迹</h2>' +
       btn("记录足迹", "new-visit", 'data-trip="' + e(trip.id) + '"', "ghost") + '</div>' +
       (linked.length ? linked.map(visit => btn(visit.title, "visit-jump", 'data-id="' + e(visit.id) + '"', "ghost")).join("") :
-        '<p class="meta">可在足迹页关联已有地点。</p>') + "</section></div></div>";
+        '<p class="meta">可在足迹页关联已有地点。</p>') + "</section></div></div>" + planner.tripExtras(environment, trip);
   }
 
   function checklistBox(trip, showTitle = false) {
@@ -151,11 +157,9 @@
     const id = e(trip.id);
     return '<section class="box"><div class="section-header"><h2>' + e(showTitle ? trip.title : "行前清单") +
       '</h2><span class="meta">' + done + "/" + trip.checklist.length + ' 已完成</span></div><div class="checks">' +
-      trip.checklist.map(row => '<div class="check-row"><input aria-label="' + e(row.text) + '" type="checkbox" data-check="' +
-        e(row.id) + '" data-trip="' + id + '"' + (row.done ? " checked" : "") + "><span>" + e(row.text) + "</span>" +
-        btn("移除", "remove-check", 'data-id="' + e(row.id) + '" data-trip="' + id + '"', "ghost subtle") + "</div>").join("") +
+      planner.checklistRows(environment, trip) +
       '</div><form class="check-add" data-check-form="' + id + '"><input name="text" required maxlength="160" aria-label="清单事项" placeholder="添加清单事项">' +
-      '<button type="submit">添加</button></form></section>';
+      planner.checklistGroupField(trip) + '<button type="submit">添加</button></form>' + planner.checklistExtras(environment, trip) + "</section>";
   }
 
   function checklistPage() {
@@ -209,7 +213,9 @@
       if (button.dataset.page === page) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
-    content.innerHTML = page === "footprints" ? footprintsPage() : page === "checklist" ? checklistPage() : tripsPage();
+    const pages = { trips: tripsPage, today: () => planner.todayPage(environment), inbox: () => inbox.page(environment),
+      footprints: footprintsPage, checklist: checklistPage };
+    content.innerHTML = pages[page]();
     const map = document.querySelector("#visit-map");
     if (map) {
       drawMap(map);
@@ -253,13 +259,15 @@
   }
 
   function tripEditor(trip) {
+    const copy = trip ? "" : field("checkSource", "行前清单", "", {
+      options: planner.checklistSourceOptions(library()), full: true });
     form("trip", trip ? "编辑行程" : "新建行程",
       field("title", "名称", trip?.title, { required: true, max: 140, full: true }) +
       field("kind", "类型", trip?.kind || "travel", { options: core.tripKinds }) +
       field("homeZone", "行程时区", trip?.homeZone || state.deviceZone, { required: true, max: 100, extra: 'list="zones"' }) +
       field("startDate", "开始日期", trip?.startDate || dayString(), { type: "date", required: true }) +
       field("endDate", "结束日期", trip?.endDate || dayString(), { type: "date", required: true }) +
-      field("notes", "备注", trip?.notes, { type: "textarea", max: 3000, full: true }) + zoneOptions(),
+      field("notes", "备注", trip?.notes, { type: "textarea", max: 3000, full: true }) + copy + zoneOptions(),
       { id: trip?.id, remove: Boolean(trip) });
   }
 
@@ -281,20 +289,25 @@
       field("endTime", "结束时间", item?.endTime, { type: "time" }) +
       field("endZone", "结束时区", item?.endZone, { max: 100, hint: "留空沿用开始时区", extra: 'list="zones"' }) +
       field("transport", "交通与班次", item?.transport, { max: 250 }) +
+      field("origin", "出发地", item?.origin) + field("destination", "到达地", item?.destination) +
       field("venue", "酒店、会场或服务商", item?.venue) +
+      field("checkIn", "入住", item?.checkIn, { max: 40 }) + field("checkOut", "退房", item?.checkOut, { max: 40 }) +
       field("confirmation", "预订编号", item?.confirmation) +
       field("address", "地址", item?.address, { full: true }) +
+      field("source", "来源", item?.source, { max: 500, full: true }) +
       field("notes", "备注", item?.notes, { type: "textarea", max: 3000, full: true }) +
       '<div class="field full"><div id="form-attachments">' + attachments(item?.attachments, true) +
       '</div><div>' + btn("＋ 添加本地附件", "add-attachment") + "</div></div>" + zoneOptions(),
       { tripId: trip.id, id: item?.id, remove: Boolean(item), attachments: [...(item?.attachments || [])] });
   }
 
-  function visitEditor(visit, tripId) {
+  function visitEditor(visit, tripId, defaults = {}) {
     const legacy = Boolean(visit?.legacy);
     const options = Object.fromEntries([["", "暂不关联"], ...sortedTrips().map(trip => [trip.id, trip.title])]);
-    let fields = field("tripId", "关联行程", visit?.tripId || tripId || "", { options, full: true });
-    if (!legacy) fields = field("title", "地点", visit?.title, { required: true, max: 180 }) +
+    const linked = visit?.tripId || tripId;
+    let fields = field("tripId", "关联行程", linked || "", { options, full: true }) +
+      planner.visitFields(environment, linked ? findTrip(linked) : null, visit, defaults);
+    if (!legacy) fields = field("title", "地点", visit?.title || defaults.title, { required: true, max: 180 }) +
       field("visitedAt", "到访日期", visit ? visit.visitedAt?.slice(0, 10) : dayString(), { type: "date" }) +
       field("address", "地址", visit?.address, { full: true }) +
       field("latitude", "纬度", visit?.latitude, { type: "number", extra: 'min="-90" max="90" step="any"' }) +
@@ -312,18 +325,33 @@
     catch { throw new Error("无法识别时区 " + zone + "。请选择或输入 IANA 时区。"); }
   }
 
+  function validateItemTime(record) {
+    validateZone(record.zone);
+    if (record.endZone) validateZone(record.endZone);
+    if (record.endTime && !record.startTime) throw new Error("填写结束时间前，请先填写开始时间。");
+    if ((record.endDate || record.endZone) && !record.endTime) throw new Error("填写结束日期或时区后，请补充结束时间。");
+    const start = record.startTime && core.zoneTime(record.date, record.startTime, record.zone);
+    const end = record.endTime && core.zoneTime(record.endDate || record.date, record.endTime, record.endZone || record.zone);
+    if ((record.startTime && !start) || (record.endTime && !end)) throw new Error("当地钟表跳时使该时间不存在。请选择另一个时间。");
+    if (end && end.timestamp < start.timestamp) throw new Error("结束时间早于开始时间。跨夜时请填写结束日期。");
+    if (start?.ambiguous || end?.ambiguous) message("该日期存在时钟回拨。同名时间使用较早的一次。");
+  }
+
   async function submitEditor(formNode) {
     const edit = dialogState;
     const record = Object.fromEntries([...new FormData(formNode)].map(([key, value]) => [key, value.trim()]));
+    if (await inbox.submit(environment, formNode, edit, record)) return;
     const id = edit.id || newId();
     if ("title" in record && !record.title) throw new Error("名称不能为空。");
     if (edit.kind === "trip") {
       validateZone(record.homeZone);
       if (record.endDate < record.startDate) throw new Error("结束日期早于开始日期。");
       await commit(data => {
+        const source = record.checkSource;
+        delete record.checkSource;
         const old = data.trips.find(row => row.id === id);
         if (old) Object.assign(old, record);
-        else data.trips.push({ ...record, id, items: [], checklist: [] });
+        else data.trips.push({ ...record, id, items: [], checklist: planner.checklistCopy(data, source, [], newId) });
       });
       dialog.close();
       viewZone = "";
@@ -331,15 +359,7 @@
       return;
     }
     if (edit.kind === "item") {
-      validateZone(record.zone);
-      if (record.endZone) validateZone(record.endZone);
-      if (record.endTime && !record.startTime) throw new Error("填写结束时间前，请先填写开始时间。");
-      if ((record.endDate || record.endZone) && !record.endTime) throw new Error("填写结束日期或时区后，请补充结束时间。");
-      const start = record.startTime && core.zoneTime(record.date, record.startTime, record.zone);
-      const end = record.endTime && core.zoneTime(record.endDate || record.date, record.endTime, record.endZone || record.zone);
-      if ((record.startTime && !start) || (record.endTime && !end)) throw new Error("当地钟表跳时使该时间不存在。请选择另一个时间。");
-      if (end && end.timestamp < start.timestamp) throw new Error("结束时间早于开始时间。跨夜时请填写结束日期。");
-      if (start?.ambiguous || end?.ambiguous) message("该日期存在时钟回拨。同名时间使用较早的一次。");
+      validateItemTime(record);
       await commit(data => {
         const rows = data.trips.find(row => row.id === edit.tripId).items;
         const old = rows.find(row => row.id === id);
@@ -359,6 +379,8 @@
       record.attachments = edit.attachments;
     }
     record.tripId ||= null;
+    record.itemId = record.tripId && record.itemId || null;
+    record.day = record.tripId && record.day || null;
     await commit(data => {
       const old = data.footprints.find(row => row.id === id);
       if (old) Object.assign(old, record);
@@ -381,10 +403,11 @@
     await commit(data => {
       if (edit.kind === "trip") {
         data.trips = data.trips.filter(row => row.id !== edit.id);
-        for (const visit of data.footprints) if (visit.tripId === edit.id) visit.tripId = null;
+        for (const visit of data.footprints) if (visit.tripId === edit.id) Object.assign(visit, { tripId: null, itemId: null, day: null });
       } else if (edit.kind === "item") {
         const trip = data.trips.find(row => row.id === edit.tripId);
         trip.items = trip.items.filter(row => row.id !== edit.id);
+        for (const visit of data.footprints) if (visit.tripId === edit.tripId && visit.itemId === edit.id) visit.itemId = null;
       } else data.footprints = data.footprints.filter(row => row.id !== edit.id);
     });
     closeDialog(true);
@@ -412,19 +435,11 @@
       '<p class="meta">' + (value.trim() ? "没有匹配记录" : "可同时输入多个关键词。") + "</p>";
   }
 
-  function card() {
-    customDialog("离线卡与分享",
-      '<label class="check-row"><input type="checkbox" id="reservations"><span>加入预订编号</span></label>' +
-      '<textarea id="card-preview" readonly aria-label="行程卡预览"></textarea><p class="meta">导出纯文本，可离线打开。附件留在本机。</p>' +
-      '<p class="form-error" role="alert"></p><div class="dialog-actions">' + btn("关闭", "close-dialog") + btn("保存分享文件", "share", "", "primary") + "</div>");
-    updateCard();
-  }
-
-  function updateCard() {
-    dialog.querySelector("#card-preview").value = core.makeCard(findTrip(), viewZone, {
-      includeReservations: dialog.querySelector("#reservations").checked,
-    });
-  }
+  const environment = {
+    core, getState: () => state, library, findTrip, findVisit, heading, btn, empty, attachments, native, commit, render,
+    route, field, form, customDialog, closeDialog, e, message, dayString, newId, validateZone, validateItemTime,
+    visitEditor, zoneOptions, getZone: () => viewZone, setZone: zone => { viewZone = zone; },
+  };
 
   function showPhoto(name, url) {
     if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(url)) throw new Error("照片预览格式无效。");
@@ -466,13 +481,8 @@
           route(row.type === "footprint" ? "footprints" : "trips", row.tripId, row.id);
           break;
         }
-        case "card": card(); break;
-        case "share": {
-          const safeTitle = findTrip().title.replace(/[<>:"\/\\|?*\u0000-\u001f]/g, "_").slice(0, 65);
-          const result = await native("share", { name: (safeTitle || "行程卡") + ".txt", text: dialog.querySelector("#card-preview").value });
-          if (result.saved) message("行程卡已保存。");
-          break;
-        }
+        case "card": planner.openShare(environment, findTrip(), viewZone); break;
+        case "share": await planner.saveShare(environment, findTrip()); break;
         case "add-attachment": {
           button.disabled = true;
           const editing = dialogState;
@@ -529,6 +539,8 @@
           await native("openURL", { url: "https://maps.apple.com/?ll=" + visit.latitude + "," + visit.longitude + "&q=" + encodeURIComponent(visit.title) });
           break;
         }
+        default:
+          if (!await inbox.action(environment, action, button.dataset)) await planner.action(environment, action, button.dataset, button);
       }
     } catch (error) {
       const target = dialog.open && dialog.querySelector(".form-error");
@@ -539,15 +551,17 @@
 
   document.addEventListener("input", event => {
     if (event.target.id === "search-input") updateSearch(event.target.value);
-    if (event.target.id === "reservations") updateCard();
+    inbox.input(event.target);
     if (event.target.closest("#editor") && dialogState) dialogState.dirty = true;
   });
   document.addEventListener("change", async event => {
     const input = event.target;
     if (input.id === "view-zone") { viewZone = input.value; render(); return; }
     if (input.id === "map-scope") { mapScope = input.value; drawMap(document.querySelector("#visit-map")); return; }
-    if (!input.dataset.check) return;
     try {
+      if (await inbox.change(environment, input)) return;
+      if (input.id === "f-tripId" || input.id === "f-itemId") planner.syncVisitFields(environment, input.form);
+      if (!input.dataset.check) return;
       await commit(data => {
         data.trips.find(row => row.id === input.dataset.trip).checklist.find(row => row.id === input.dataset.check).done = input.checked;
       });
@@ -562,11 +576,13 @@
     if (button) button.disabled = true;
     try {
       if (target.id === "editor") await submitEditor(target);
+      else if (target.dataset.inboxForm) await inbox.submit(environment, target);
       else if (target.dataset.checkForm) {
         const value = target.elements.text.value.trim();
         if (!value) throw new Error("请输入清单事项。");
+        const group = target.elements.group?.value.trim() || "";
         await commit(data => {
-          data.trips.find(trip => trip.id === target.dataset.checkForm).checklist.push({ id: newId(), text: value, done: false });
+          data.trips.find(trip => trip.id === target.dataset.checkForm).checklist.push({ id: newId(), text: value, group, done: false });
         });
         render();
         (Array.from(document.querySelectorAll("[data-check-form]")).find(form => form.dataset.checkForm === target.dataset.checkForm))?.elements.text.focus();
@@ -591,6 +607,7 @@
       document.querySelector("#version").textContent = "V" + state.version + "+" + state.build;
       if (/Mac/.test(navigator.userAgent)) document.querySelector("#search-shortcut").textContent = "⌘ K";
       route(...(routePending || ["trips"]));
+      setInterval(() => { if (page === "today") planner.updateToday(environment); }, 1000);
     } catch (error) {
       content.innerHTML = '<div class="box"><h1>资料未能打开</h1><p class="lead">' + e(fmtError(error)) + "</p></div>";
     }

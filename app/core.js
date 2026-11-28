@@ -85,7 +85,8 @@
       }
       for (const item of trip.items) {
         if (test(trip.title, item.title, itemKinds[item.kind], item.date, item.transport, item.venue,
-          item.address, item.confirmation, item.notes, item.attachments.map(entry => entry.name))) {
+          item.address, item.origin, item.destination, item.checkIn, item.checkOut, item.source,
+          item.confirmation, item.notes, item.attachments.map(entry => entry.name))) {
           matches.push({ type: "item", tripId: trip.id, id: item.id, title: item.title, summary: trip.title + " · " + item.date });
         }
       }

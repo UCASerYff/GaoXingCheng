@@ -26,7 +26,10 @@ mkdir -p "$app/Contents/MacOS" "$resources" "$work/cache"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 flags=(-swift-version 5 -O -parse-as-library -target arm64-apple-macos14.0 -sdk "$sdk" -module-cache-path "$work/cache")
 model=("$project/mac/LibraryStore.swift" "$project/mac/RhythmFootprints.swift")
+ai_sources=("$project/mac/ItineraryAI.swift" "$project/mac/PublicSource.swift")
+ai_frameworks=(-framework Security -framework CryptoKit -framework CFNetwork)
 xcrun --sdk macosx swiftc "${flags[@]}" "${model[@]}" "$project/mac/GaoXingCheng.swift" \
+    "${ai_sources[@]}" "${ai_frameworks[@]}" \
     -framework AppKit -framework WebKit -lsqlite3 -o "$app/Contents/MacOS/$executable"
 
 ditto "$project/app" "$resources/app"
@@ -42,10 +45,25 @@ check_version "$app"
 
 xcrun --sdk macosx swiftc "${flags[@]}" "${model[@]}" "$project/mac/ModelTest.swift" -lsqlite3 -o "$work/ModelTest"
 "$work/ModelTest" "$work/Fixture"
+xcrun --sdk macosx swiftc "${flags[@]}" "$project/mac/LibraryStore.swift" "${ai_sources[@]}" \
+    "$project/mac/ItineraryAITest.swift" "${ai_frameworks[@]}" -o "$work/ItineraryAITest"
+"$work/ItineraryAITest" "$work/AIFixture"
 if [[ "$mode" == --verify-only ]]; then
     /usr/bin/codesign --force --sign - "$app"
     /usr/bin/codesign --verify --strict "$app"
-    printf '%s\n' "macOS ARM64 程序、资料引擎与隔离足迹迁移已核验，V$version，构建 $build。"
+    printf '%s\n' "macOS ARM64 程序、资料引擎、隔离足迹迁移及 AI 已核验，V$version，构建 $build。"
+    if [[ -n "${GAO_MAC_VALIDATION_ARTIFACT_DIR:-}" ]]; then
+        mkdir -p -- "$GAO_MAC_VALIDATION_ARTIFACT_DIR"
+        out=$(cd -- "$GAO_MAC_VALIDATION_ARTIFACT_DIR" && pwd -P)
+        release=$(cd -- "$project" && pwd -P)/Release
+        [[ "$out/" != "$release/"* ]] || fail '验证候选需要保存至 Release 以外的目录。'
+        validation_name="$executable-macOS-arm64-VALIDATION-$version-build$build.zip"
+        ditto -c -k --sequesterRsrc --keepParent "$app" "$work/$validation_name"
+        /usr/bin/unzip -tq "$work/$validation_name"
+        (cd "$work" && shasum -a 256 "$validation_name" > "$validation_name.sha256")
+        mv -f -- "$work/$validation_name" "$work/$validation_name.sha256" "$out/"
+        printf '%s\n' "本地验证压缩包（ad-hoc）" "$out/$validation_name" "$out/$validation_name.sha256"
+    fi
     exit 0
 fi
 
