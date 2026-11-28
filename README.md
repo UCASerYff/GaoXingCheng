@@ -29,4 +29,7 @@ Windows 10/11 x64 需要 Microsoft Edge WebView2 Runtime。现用 V1.01+2 的安
 
 - [Windows 安装和构建](windows/README.md)
 - [macOS 签名、测试和安装](mac/README.md)
-- [足迹升级顺序和故障处理](handoff/footprint-upgrade.md)
+
+## 导入原足迹
+
+先安装搞行程并完全退出搞节奏。在搞行程的「足迹」页选择「导入或重新核对」。macOS 无法读取原共享目录时，可选择原足迹库文件夹。导入后核对旧记录的日期精度、地点、旅行和照片。已有的行程关联会在重新导入时保留。若提示旧照片缺失或无法读取，先检查原照片和目录权限，再重新核对。 [macOS 足迹交接与旧链接](mac/README.md#足迹交接)
